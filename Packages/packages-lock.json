@@ -7,6 +7,13 @@
       "dependencies": {},
       "hash": "052001cf62c44b1af3d8bd6339939f5f2c34966d"
     },
+    "com.endel.nativewebsocket": {
+      "version": "https://github.com/endel/NativeWebSocket.git#upm-2",
+      "depth": 0,
+      "source": "git",
+      "dependencies": {},
+      "hash": "ab561fd372e3a2016b790b9e37277c84e1d3345b"
+    },
     "com.kirurobo.uniwinc": {
       "version": "https://github.com/kirurobo/UniWindowController.git#upm",
       "depth": 0,

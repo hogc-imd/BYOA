@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BYOA WebSocket Console</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+      --success: #22c55e;
+      --warning: #f59e0b;
+      --danger: #ef4444;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+    }
+
+    .container {
+      max-width: 900px;
+      margin: 0 auto;
+      display: grid;
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+    }
+
+    h1 {
+      margin: 0 0 6px;
+      font-size: 1.4rem;
+    }
+
+    h2 {
+      margin: 0 0 12px;
+      font-size: 1.05rem;
+      color: var(--muted);
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .subtitle {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+
+    input, select, button {
+      font: inherit;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      padding: 9px 12px;
+    }
+
+    input, select {
+      background: #0f172a;
+      color: var(--text);
+    }
+
+    input.grow {
+      flex: 1 1 240px;
+    }
+
+    button {
+      cursor: pointer;
+      background: #334155;
+      color: var(--text);
+      font-weight: 600;
+      transition: background 0.15s ease, transform 0.05s ease;
+    }
+
+    button:hover:not(:disabled) {
+      background: #475569;
+    }
+
+    button:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    button.primary {
+      background: var(--accent);
+      color: #082f49;
+      border-color: transparent;
+    }
+
+    button.primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
+
+    button.jump-all {
+      background: var(--success);
+      color: #052e16;
+      border-color: transparent;
+      padding: 11px 18px;
+      font-size: 1rem;
+    }
+
+    button.jump-all:hover:not(:disabled) {
+      background: #16a34a;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      background: #0f172a;
+      border: 1px solid var(--border);
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--danger);
+    }
+
+    .dot.connecting {
+      background: var(--warning);
+    }
+
+    .dot.connected {
+      background: var(--success);
+    }
+
+    .avatar-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .avatar-btn {
+      background: #0f172a;
+      border: 1px solid var(--accent);
+      color: var(--accent);
+    }
+
+    .avatar-btn:hover:not(:disabled) {
+      background: rgba(56, 189, 248, 0.15);
+    }
+
+    .log {
+      background: #020617;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      height: 220px;
+      overflow-y: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.85rem;
+      line-height: 1.5;
+      white-space: pre-wrap;
+    }
+
+    .log-tx { color: #38bdf8; }
+    .log-rx { color: #4ade80; }
+    .log-sys { color: #94a3b8; }
+    .log-err { color: #f87171; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
+        <div>
+          <h1>BYOA WebSocket Command Console</h1>
+          <p class="subtitle">Trigger avatar behaviors in Unity over <code>ws://localhost:8080</code> (<code>name:emote</code>).</p>
+        </div>
+        <div class="status-pill">
+          <span id="statusDot" class="dot"></span>
+          <span id="statusText">Disconnected</span>
+        </div>
+      </div>
+
+      <div class="row">
+        <input id="wsUrl" class="grow" type="text" value="ws://localhost:8080" aria-label="WebSocket URL" />
+        <button id="connectBtn" class="primary">Connect</button>
+        <button id="disconnectBtn" disabled>Disconnect</button>
+        <button id="refreshAvatarsBtn" disabled>Refresh Avatars</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Quick Jump Controls</h2>
+      <div class="row" style="margin-bottom: 14px;">
+        <button id="jumpAllBtn" class="jump-all" disabled>Jump All Avatars (all:jump)</button>
+      </div>
+
+      <div class="row">
+        <input id="avatarNameInput" class="grow" type="text" placeholder="Avatar name (e.g. MBAPPE or all)" value="all" />
+        <select id="emoteSelect" aria-label="Emote">
+          <option value="jump">jump</option>
+          <option value="bounce">bounce</option>
+        </select>
+        <button id="sendTargetBtn" class="primary" disabled>Send Command</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Active Avatars in Scene</h2>
+      <div id="avatarGrid" class="avatar-grid">
+        <span class="subtitle">No active avatar list received from Unity yet. Type a name above or click "Refresh Avatars".</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+        <h2 style="margin: 0;">Raw Command &amp; Log</h2>
+        <button id="clearLogBtn">Clear Log</button>
+      </div>
+      <div class="row" style="margin-bottom: 10px;">
+        <input id="rawCommandInput" class="grow" type="text" placeholder="Raw payload (e.g. MBAPPE:jump)" />
+        <button id="sendRawBtn" disabled>Send Raw</button>
+      </div>
+      <div id="logOutput" class="log"></div>
+    </div>
+  </div>
+
+  <script>
+    const wsUrlInput = document.getElementById('wsUrl');
+    const connectBtn = document.getElementById('connectBtn');
+    const disconnectBtn = document.getElementById('disconnectBtn');
+    const refreshAvatarsBtn = document.getElementById('refreshAvatarsBtn');
+    const jumpAllBtn = document.getElementById('jumpAllBtn');
+    const avatarNameInput = document.getElementById('avatarNameInput');
+    const emoteSelect = document.getElementById('emoteSelect');
+    const sendTargetBtn = document.getElementById('sendTargetBtn');
+    const rawCommandInput = document.getElementById('rawCommandInput');
+    const sendRawBtn = document.getElementById('sendRawBtn');
+    const clearLogBtn = document.getElementById('clearLogBtn');
+    const avatarGrid = document.getElementById('avatarGrid');
+    const logOutput = document.getElementById('logOutput');
+    const statusDot = document.getElementById('statusDot');
+    const statusText = document.getElementById('statusText');
+
+    let socket = null;
+
+    function appendLog(kind, text) {
+      const time = new Date().toLocaleTimeString();
+      const line = document.createElement('div');
+      line.className = `log-${kind}`;
+      line.textContent = `[${time}] ${text}`;
+      logOutput.appendChild(line);
+      logOutput.scrollTop = logOutput.scrollHeight;
+    }
+
+    function setConnectionState(state) {
+      statusDot.className = 'dot' + (state === 'connected' ? ' connected' : state === 'connecting' ? ' connecting' : '');
+      statusText.textContent = state.charAt(0).toUpperCase() + state.slice(1);
+
+      const isOpen = state === 'connected';
+      connectBtn.disabled = state !== 'disconnected';
+      disconnectBtn.disabled = state === 'disconnected';
+      refreshAvatarsBtn.disabled = !isOpen;
+      jumpAllBtn.disabled = !isOpen;
+      sendTargetBtn.disabled = !isOpen;
+      sendRawBtn.disabled = !isOpen;
+    }
+
+    function sendCommand(payload) {
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        appendLog('err', 'Not connected to WebSocket server.');
+        return;
+      }
+      socket.send(payload);
+      appendLog('tx', `TX -> ${payload}`);
+    }
+
+    function renderAvatars(avatars) {
+      avatarGrid.innerHTML = '';
+      if (!avatars || avatars.length === 0) {
+        const empty = document.createElement('span');
+        empty.className = 'subtitle';
+        empty.textContent = 'No avatars spawned in Unity yet.';
+        avatarGrid.appendChild(empty);
+        return;
+      }
+
+      avatars.forEach((name) => {
+        const btn = document.createElement('button');
+        btn.className = 'avatar-btn';
+        btn.textContent = `Jump: ${name}`;
+        btn.disabled = !socket || socket.readyState !== WebSocket.OPEN;
+        btn.addEventListener('click', () => {
+          avatarNameInput.value = name;
+          sendCommand(`${name}:${emoteSelect.value}`);
+        });
+        avatarGrid.appendChild(btn);
+      });
+    }
+
+    function connect() {
+      if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+
+      const url = wsUrlInput.value.trim();
+      if (!url) return;
+
+      setConnectionState('connecting');
+      appendLog('sys', `Connecting to ${url}...`);
+
+      try {
+        socket = new WebSocket(url);
+      } catch (err) {
+        appendLog('err', `Invalid WebSocket URL: ${err.message}`);
+        setConnectionState('disconnected');
+        return;
+      }
+
+      socket.addEventListener('open', () => {
+        setConnectionState('connected');
+        appendLog('sys', `Connected to ${url}`);
+        socket.send('get_avatars');
+      });
+
+      socket.addEventListener('message', (event) => {
+        appendLog('rx', `RX <- ${event.data}`);
+        try {
+          const parsed = JSON.parse(event.data);
+          if (parsed && parsed.type === 'avatars' && Array.isArray(parsed.avatars)) {
+            renderAvatars(parsed.avatars);
+          }
+        } catch (_) {
+          // Ignore non-JSON messages
+        }
+      });
+
+      socket.addEventListener('close', (event) => {
+        setConnectionState('disconnected');
+        appendLog('sys', `Disconnected (code ${event.code})`);
+      });
+
+      socket.addEventListener('error', () => {
+        appendLog('err', 'WebSocket error occurred. Ensure the server on ws://localhost:8080 is running.');
+      });
+    }
+
+    function disconnect() {
+      if (socket) {
+        socket.close();
+      }
+    }
+
+    connectBtn.addEventListener('click', connect);
+    disconnectBtn.addEventListener('click', disconnect);
+    refreshAvatarsBtn.addEventListener('click', () => sendCommand('get_avatars'));
+    jumpAllBtn.addEventListener('click', () => sendCommand('all:jump'));
+
+    sendTargetBtn.addEventListener('click', () => {
+      const target = avatarNameInput.value.trim();
+      const emote = emoteSelect.value;
+      if (!target) {
+        appendLog('err', 'Please enter an avatar name or "all".');
+        return;
+      }
+      sendCommand(`${target}:${emote}`);
+    });
+
+    sendRawBtn.addEventListener('click', () => {
+      const raw = rawCommandInput.value.trim();
+      if (raw) sendCommand(raw);
+    });
+
+    rawCommandInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') sendRawBtn.click();
+    });
+
+    avatarNameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') sendTargetBtn.click();
+    });
+
+    clearLogBtn.addEventListener('click', () => {
+      logOutput.innerHTML = '';
+    });
+
+    // Auto-connect on page load.
+    connect();
+  </script>
+</body>
+</html>

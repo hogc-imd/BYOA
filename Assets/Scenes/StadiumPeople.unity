@@ -3138,6 +3138,7 @@ GameObject:
   m_Component:
   - component: {fileID: 1080585505}
   - component: {fileID: 1080585506}
+  - component: {fileID: 1080585507}
   m_Layer: 0
   m_Name: GameManager
   m_TagString: Untagged
@@ -3231,6 +3232,21 @@ MonoBehaviour:
   - {fileID: 77230655}
   folderName: wall_avatars
   checkInterval: 2
+--- !u!114 &1080585507
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1080585504}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 0dea372a3640b5545952314d1d48b64e, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::WebSocketManager
+  serverUrl: ws://localhost:8080
+  reconnectDelay: 3
+  gameManager: {fileID: 1080585506}
 --- !u!1 &1150038860
 GameObject:
   m_ObjectHideFlags: 0
@@ -6818,7 +6834,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!54 &4067704505999241313
 Rigidbody:
   m_ObjectHideFlags: 0

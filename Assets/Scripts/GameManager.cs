@@ -74,8 +74,7 @@ public class GameManager : MonoBehaviour
         }
 
         folderPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "Desktop",
+            Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
             folderName
         );
     }
@@ -143,7 +142,7 @@ public class GameManager : MonoBehaviour
         for (int i = 0; i < players.Count; i++)
         {
             players[i].agent.enabled = true;
-            players[i].StartCoroutine(players[i].WanderRoutine());
+            players[i].StartWandering();
         }
     }
 
@@ -181,7 +180,6 @@ public class GameManager : MonoBehaviour
 
     public void ReshuffleAvatars()
     {
-        //clear all avatars
         for (int s = 0;  s < spectators.Count; s++)
         {
             Destroy(spectators[s].gameObject);
@@ -199,14 +197,12 @@ public class GameManager : MonoBehaviour
             spectatorPosCache.Add(spectatorPos[i]);
         }
 
-        //reshuffle existing avatars
         for (int i = activeAvatars.Count - 1; i > 0; i--)
         {
             int j = UnityEngine.Random.Range(0, i + 1);
             (activeAvatars[i], activeAvatars[j]) = (activeAvatars[j], activeAvatars[i]);
         }
 
-        //add avatars in new positions
         for (int i = 0; i < activeAvatars.Count; i++)
         {
             SpawnAvatar(activeAvatars[i]);
@@ -215,7 +211,7 @@ public class GameManager : MonoBehaviour
 
     public void ClearAll()
     {
-        for (int s = 0; s < spectators.Count; s++)
+        for (int s = 0;  s < spectators.Count; s++)
         {
             Destroy(spectators[s].gameObject);
         }
@@ -233,6 +229,8 @@ public class GameManager : MonoBehaviour
         }
 
         activeAvatars.Clear();
+        _avatarDictionary.Clear();
+        OnAvatarsChanged?.Invoke();
     }
 
 
@@ -249,7 +247,9 @@ public class GameManager : MonoBehaviour
         if (file != null)
         {
             newPlayerScript.rend.material.mainTexture = LoadTexture(file);
-            newPlayerScript.nameTag.text = Path.GetFileNameWithoutExtension(file).Split('_')[0];
+            string name = Path.GetFileNameWithoutExtension(file).Split('_')[0];
+            newPlayerScript.nameTag.text = name;
+            newPlayerScript.avatarName = name; 
         }
 
         if (newPlayerScript.team == Team.TeamA)
@@ -260,6 +260,14 @@ public class GameManager : MonoBehaviour
         {
             newPlayerScript.nameTag.color = TeamBColor;
         }
+
+        newPlayerScript.originalY = newplayer.transform.position.y;
+
+        if (!string.IsNullOrEmpty(newPlayerScript.avatarName))
+        {
+            _avatarDictionary[newPlayerScript.avatarName] = newPlayerScript;
+        }
+        OnAvatarsChanged?.Invoke();
     }
 
     public void SpawnSpectator(string file = null)
@@ -275,10 +283,18 @@ public class GameManager : MonoBehaviour
         if (file != null)
         {
             newSpectatorScript.rend.material.mainTexture = LoadTexture(file);
-            newSpectatorScript.nameTag.text = Path.GetFileNameWithoutExtension(file).Split('_')[0];
+            string name = Path.GetFileNameWithoutExtension(file).Split('_')[0];
+            newSpectatorScript.nameTag.text = name;
+            newSpectatorScript.avatarName = name; 
         }
 
         newSpectatorScript.nameTag.color = NeutralColor;
+
+        if (!string.IsNullOrEmpty(newSpectatorScript.avatarName))
+        {
+            _avatarDictionary[newSpectatorScript.avatarName] = newSpectatorScript;
+        }
+        OnAvatarsChanged?.Invoke();
     }
 
     IEnumerator FolderWatcher()
@@ -295,17 +311,15 @@ public class GameManager : MonoBehaviour
     {
         string[] files = GetFiles();
 
-        if (files.Length == 0 || files == null)
+        if (files == null || files.Length == 0)
             return;
 
-        // Get newest file by modification date
         string newestFile = files
             .OrderByDescending(f => File.GetLastWriteTime(f))
             .FirstOrDefault();
 
         float writeTime = File.GetLastWriteTime(newestFile).Ticks;
 
-        // Skip if unchanged
         if (newestFile == lastFilePath && writeTime == lastWriteTime)
             return;
 
@@ -320,7 +334,7 @@ public class GameManager : MonoBehaviour
     {
         string[] files = GetFiles();
 
-        if (files.Length == 0 || files == null)
+        if (files == null || files.Length == 0)
             return;
 
         for (int i = 0; i < files.Length; i++)
@@ -328,7 +342,6 @@ public class GameManager : MonoBehaviour
             string newestFile = files[i];
             float writeTime = File.GetLastWriteTime(newestFile).Ticks;
 
-            // Skip if unchanged
             if (newestFile == lastFilePath && writeTime == lastWriteTime)
                 return;
 
@@ -339,7 +352,6 @@ public class GameManager : MonoBehaviour
             activeAvatars.Add(newestFile);
         }
     }
-      
 
     string[] GetFiles()
     {
@@ -374,7 +386,6 @@ public class GameManager : MonoBehaviour
     }
 
 
-
     [ContextMenu("Spawn Avatar")]
     public void SpawnAvatarFromEditor()
     {
@@ -390,4 +401,44 @@ public class GameManager : MonoBehaviour
         }
     }
 
+    private Dictionary<string, object> _avatarDictionary = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+    public event Action OnAvatarsChanged;
+
+    public List<string> GetActiveAvatarNames()
+    {
+        return _avatarDictionary.Keys.ToList();
+    }
+
+    public void HandleEmote(string name, string emote)
+    {
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(emote))
+            return;
+
+        string targetName = name.Trim();
+        string command = emote.Trim();
+
+        if (targetName.Equals("all", StringComparison.OrdinalIgnoreCase) || targetName == "*")
+        {
+            foreach (SoccerPlayer sp in players)
+            {
+                if (sp != null) sp.PlayEmote(command);
+            }
+
+            foreach (Spectator s in spectators)
+            {
+                if (s != null) s.PlayEmote(command);
+            }
+            return;
+        }
+
+        if (_avatarDictionary.TryGetValue(targetName, out object avatar))
+        {
+            if (avatar is SoccerPlayer sp) sp.PlayEmote(command);
+            else if (avatar is Spectator s) s.PlayEmote(command);
+        }
+        else
+        {
+            Debug.LogWarning("Avatar " + targetName + " not found in dictionary!");
+        }
+    }
 }
