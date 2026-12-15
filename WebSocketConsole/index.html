@@ -215,15 +215,19 @@
     </div>
 
     <div class="card">
-      <h2>Quick Jump Controls</h2>
+      <h2>Quick Behavior Controls</h2>
       <div class="row" style="margin-bottom: 14px;">
-        <button id="jumpAllBtn" class="jump-all" disabled>Jump All Avatars (all:jump)</button>
+        <button id="jumpAllBtn" class="jump-all" disabled>Jump All (all:jump)</button>
+        <button id="snowballAllBtn" class="primary" disabled>Throw Snowball All (all:snowball)</button>
+        <button id="skiAllBtn" class="primary" disabled>Ski Slope All (all:ski)</button>
       </div>
 
       <div class="row">
         <input id="avatarNameInput" class="grow" type="text" placeholder="Avatar name (e.g. MBAPPE or all)" value="all" />
-        <select id="emoteSelect" aria-label="Emote">
+        <select id="emoteSelect" aria-label="Behavior">
           <option value="jump">jump</option>
+          <option value="snowball">snowball</option>
+          <option value="ski">ski</option>
           <option value="bounce">bounce</option>
         </select>
         <button id="sendTargetBtn" class="primary" disabled>Send Command</button>
@@ -231,7 +235,7 @@
     </div>
 
     <div class="card">
-      <h2>Active Avatars in Scene</h2>
+      <h2>Active Avatars in Scene (Triggers Selected Behavior)</h2>
       <div id="avatarGrid" class="avatar-grid">
         <span class="subtitle">No active avatar list received from Unity yet. Type a name above or click "Refresh Avatars".</span>
       </div>
@@ -256,6 +260,8 @@
     const disconnectBtn = document.getElementById('disconnectBtn');
     const refreshAvatarsBtn = document.getElementById('refreshAvatarsBtn');
     const jumpAllBtn = document.getElementById('jumpAllBtn');
+    const snowballAllBtn = document.getElementById('snowballAllBtn');
+    const skiAllBtn = document.getElementById('skiAllBtn');
     const avatarNameInput = document.getElementById('avatarNameInput');
     const emoteSelect = document.getElementById('emoteSelect');
     const sendTargetBtn = document.getElementById('sendTargetBtn');
@@ -287,8 +293,14 @@
       disconnectBtn.disabled = state === 'disconnected';
       refreshAvatarsBtn.disabled = !isOpen;
       jumpAllBtn.disabled = !isOpen;
+      snowballAllBtn.disabled = !isOpen;
+      skiAllBtn.disabled = !isOpen;
       sendTargetBtn.disabled = !isOpen;
       sendRawBtn.disabled = !isOpen;
+
+      document.querySelectorAll('.avatar-btn').forEach((btn) => {
+        btn.disabled = !isOpen;
+      });
     }
 
     function sendCommand(payload) {
@@ -313,7 +325,7 @@
       avatars.forEach((name) => {
         const btn = document.createElement('button');
         btn.className = 'avatar-btn';
-        btn.textContent = `Jump: ${name}`;
+        btn.textContent = `${name} (${emoteSelect.value})`;
         btn.disabled = !socket || socket.readyState !== WebSocket.OPEN;
         btn.addEventListener('click', () => {
           avatarNameInput.value = name;
@@ -380,6 +392,15 @@
     disconnectBtn.addEventListener('click', disconnect);
     refreshAvatarsBtn.addEventListener('click', () => sendCommand('get_avatars'));
     jumpAllBtn.addEventListener('click', () => sendCommand('all:jump'));
+    snowballAllBtn.addEventListener('click', () => sendCommand('all:snowball'));
+    skiAllBtn.addEventListener('click', () => sendCommand('all:ski'));
+
+    emoteSelect.addEventListener('change', () => {
+      document.querySelectorAll('.avatar-btn').forEach((btn) => {
+        const avatarName = btn.textContent.replace(/\s*\([^)]*\)$/, '');
+        btn.textContent = `${avatarName} (${emoteSelect.value})`;
+      });
+    });
 
     sendTargetBtn.addEventListener('click', () => {
       const target = avatarNameInput.value.trim();

@@ -4,7 +4,7 @@ using UnityEngine.AI;
 
 public class SoccerBall : MonoBehaviour
 {
-    public SoccerPlayer playerAttached;
+    public Avatar playerAttached;
 
     [NonSerialized]
     public Vector3 originalPosition;

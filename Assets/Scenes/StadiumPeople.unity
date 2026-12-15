@@ -3177,8 +3177,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::GameManager
   goalA: {fileID: 1539365366}
   goalB: {fileID: 759424691}
-  PlayerPrefab: {fileID: 1069541902280973400, guid: 679c72fc886cce94689dabf7a6d38507, type: 3}
-  SpectatorPrefab: {fileID: 1124006957820403719, guid: 4a7dcc759f3858247bcdbda5655cab8f, type: 3}
+  AvatarPrefab: {fileID: 1069541902280973400, guid: 679c72fc886cce94689dabf7a6d38507, type: 3}
   ConfettiPrefab: {fileID: 3933035162991953518, guid: 6e2d6cbce5b478941b5b6221ff9810c9, type: 3}
   confettiSpawnPos: {fileID: 680689419}
   goalAnim: {fileID: 806697544}
@@ -3187,7 +3186,7 @@ MonoBehaviour:
   TeamBColor: {r: 1, g: 0.8352942, b: 0.54901963, a: 1}
   NeutralColor: {r: 1, g: 1, b: 1, a: 1}
   cheerSfx: {fileID: 1992034386}
-  playerPos:
+  avatarSpawnPositions:
   - transform: {fileID: 1211513638}
     team: 0
     role: 2
@@ -3218,18 +3217,6 @@ MonoBehaviour:
   - transform: {fileID: 30069281}
     team: 1
     role: 1
-  spectatorPos:
-  - {fileID: 404105794}
-  - {fileID: 2037585662}
-  - {fileID: 914463641}
-  - {fileID: 1215032438}
-  - {fileID: 762941366}
-  - {fileID: 38387348}
-  - {fileID: 1606691355}
-  - {fileID: 117207407}
-  - {fileID: 1655285442}
-  - {fileID: 271171391}
-  - {fileID: 77230655}
   folderName: wall_avatars
   checkInterval: 2
 --- !u!114 &1080585507

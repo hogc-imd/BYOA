@@ -1,10 +1,11 @@
-using NUnit.Framework;
 using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using UnityEngine;
+using UnityEngine.AI;
+using UnityEngine.Serialization;
 
 [System.Serializable]
 public class PlayerPos
@@ -21,8 +22,8 @@ public class GameManager : MonoBehaviour
     [Header("Objects Refs")]
     public GameObject goalA;
     public GameObject goalB;
-    public GameObject PlayerPrefab;
-    public GameObject SpectatorPrefab;
+    [FormerlySerializedAs("PlayerPrefab")]
+    public GameObject AvatarPrefab;
     public GameObject ConfettiPrefab;
     public Transform confettiSpawnPos;
     public Animator goalAnim;
@@ -33,20 +34,16 @@ public class GameManager : MonoBehaviour
     public AudioSource cheerSfx;
 
     [Header("Spawn Positions")]
-    public List<PlayerPos> playerPos = new List<PlayerPos>();
-    public List<Transform> spectatorPos = new List<Transform>();
-    private List<Transform> spectatorPosCache = new List<Transform>();
+    [FormerlySerializedAs("playerPos")]
+    public List<PlayerPos> avatarSpawnPositions = new List<PlayerPos>();
 
     [NonSerialized]
-    public List<SoccerPlayer> players = new List<SoccerPlayer>();
-    [NonSerialized]
-    public List<Spectator> spectators = new List<Spectator>();
+    public List<Avatar> avatars = new List<Avatar>();
     [NonSerialized]
     public List<string> activeAvatars = new List<string>();
 
     [NonSerialized]
     public int goalCount = 0;
-
 
     [Header("Folder Settings")]
     public string folderName = "avatar";
@@ -54,9 +51,9 @@ public class GameManager : MonoBehaviour
     public string folderPath;
     public float checkInterval = 2f;
 
-    private string lastFilePath = "";
-    private float lastWriteTime = -1f;
-
+    private readonly Dictionary<string, long> _knownFileWriteTicks = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Avatar> _avatarDictionary = new Dictionary<string, Avatar>(StringComparer.OrdinalIgnoreCase);
+    public event Action OnAvatarsChanged;
 
     void Awake()
     {
@@ -67,11 +64,6 @@ public class GameManager : MonoBehaviour
         }
         Instance = this;
         DontDestroyOnLoad(gameObject);
-
-        for (int i = 0; i < spectatorPos.Count; i++)
-        {
-            spectatorPosCache.Add(spectatorPos[i]);
-        }
 
         folderPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
@@ -87,7 +79,7 @@ public class GameManager : MonoBehaviour
 
     public void Update()
     {
-        if (activeAvatars.Count > playerPos.Count + spectatorPos.Count || Input.GetKeyDown(KeyCode.T))
+        if (Input.GetKeyDown(KeyCode.T) && activeAvatars.Count > 1)
         {
             activeAvatars.RemoveRange(0, activeAvatars.Count / 2);
             ReshuffleAvatars();
@@ -117,85 +109,137 @@ public class GameManager : MonoBehaviour
 
     IEnumerator GoalScoreSequence()
     {
-        GameObject newConfetti = Instantiate(ConfettiPrefab, confettiSpawnPos);
+        Instantiate(ConfettiPrefab, confettiSpawnPos);
 
         yield return new WaitForSeconds(1f);
-        for (int i = 0; i < players.Count; i++)
+        for (int i = 0; i < avatars.Count; i++)
         {
-            players[i].agent.enabled = false;
-            players[i].animator.Play("Idle");
-            players[i].isCarryingBall = false;
+            avatars[i].agent.enabled = false;
+            avatars[i].animator.Play("Idle");
+            avatars[i].isCarryingBall = false;
         }
-        soccerBall.playerAttached = null;
+        if (soccerBall != null)
+        {
+            soccerBall.playerAttached = null;
+        }
 
         yield return new WaitForSeconds(4f);
 
-        for (int i = 0; i < players.Count; i++)
+        for (int i = 0; i < avatars.Count; i++)
         {
-            players[i].gameObject.transform.position = players[i].homePosition;
+            avatars[i].gameObject.transform.position = avatars[i].homePosition;
         }
-        soccerBall.gameObject.GetComponent<Rigidbody>().linearVelocity = Vector3.zero;
-        soccerBall.gameObject.transform.position = soccerBall.originalPosition;
+        if (soccerBall != null)
+        {
+            soccerBall.gameObject.GetComponent<Rigidbody>().linearVelocity = Vector3.zero;
+            soccerBall.gameObject.transform.position = soccerBall.originalPosition;
+        }
 
         yield return new WaitForSeconds(2f);
 
-        for (int i = 0; i < players.Count; i++)
+        for (int i = 0; i < avatars.Count; i++)
         {
-            players[i].agent.enabled = true;
-            players[i].StartWandering();
+            avatars[i].agent.enabled = true;
+            avatars[i].StartWandering();
         }
     }
-
-    IEnumerator GoalScoreReshuffleSequence()
-    {
-        GameObject newConfetti = Instantiate(ConfettiPrefab, confettiSpawnPos);
-        for (int i = 0; i < players.Count; i++)
-        {
-            players[i].agent.enabled = false;
-            players[i].animator.Play("Idle");
-            players[i].isCarryingBall = false;
-        }
-        soccerBall.playerAttached = null;
-
-        yield return new WaitForSeconds(5f);
-
-        soccerBall.gameObject.GetComponent<Rigidbody>().linearVelocity = Vector3.zero;
-        soccerBall.gameObject.transform.position = soccerBall.originalPosition;
-
-        ReshuffleAvatars();
-    }
-
 
     public void SpawnAvatar(string file = null)
     {
-        if (players.Count < playerPos.Count)
+        if (AvatarPrefab == null)
         {
-            SpawnPlayer(file);
+            Debug.LogWarning("AvatarPrefab is not assigned on GameManager!");
+            return;
         }
-        else if (spectators.Count < spectatorPos.Count)
+
+        Vector3 spawnPosition = GetSpawnPosition(avatars.Count, out Team team, out PlayerRole role);
+        GameObject newAvatarObj = Instantiate(AvatarPrefab, spawnPosition, Quaternion.identity);
+        Avatar newAvatar = newAvatarObj.GetComponent<Avatar>();
+        avatars.Add(newAvatar);
+
+        newAvatar.team = team;
+        newAvatar.role = role;
+
+        if (file != null)
         {
-            SpawnSpectator(file);
+            newAvatar.rend.material.mainTexture = LoadTexture(file);
+            string avatarName = Path.GetFileNameWithoutExtension(file).Split('_')[0];
+            newAvatar.nameTag.text = avatarName;
+            newAvatar.avatarName = avatarName;
         }
+
+        if (newAvatar.team == Team.TeamA)
+        {
+            newAvatar.nameTag.color = TeamAColor;
+        }
+        else if (newAvatar.team == Team.TeamB)
+        {
+            newAvatar.nameTag.color = TeamBColor;
+        }
+        else
+        {
+            newAvatar.nameTag.color = NeutralColor;
+        }
+
+        newAvatar.originalY = newAvatarObj.transform.position.y;
+
+        if (!string.IsNullOrEmpty(newAvatar.avatarName))
+        {
+            _avatarDictionary[newAvatar.avatarName] = newAvatar;
+        }
+
+        OnAvatarsChanged?.Invoke();
+    }
+
+    private Vector3 GetSpawnPosition(int index, out Team team, out PlayerRole role)
+    {
+        if (avatarSpawnPositions != null && avatarSpawnPositions.Count > 0)
+        {
+            PlayerPos slot = avatarSpawnPositions[index % avatarSpawnPositions.Count];
+            team = slot.team;
+            role = slot.role;
+
+            Vector3 basePos = slot.transform != null ? slot.transform.position : transform.position;
+
+            // Add a small NavMesh offset when more avatars exist than preset spawn slots.
+            if (index >= avatarSpawnPositions.Count)
+            {
+                Vector3 jitter = UnityEngine.Random.insideUnitSphere * 2.0f;
+                jitter.y = 0f;
+                if (NavMesh.SamplePosition(basePos + jitter, out NavMeshHit hit, 3.0f, NavMesh.AllAreas))
+                {
+                    return hit.position;
+                }
+            }
+
+            return basePos;
+        }
+
+        team = (index % 2 == 0) ? Team.TeamA : Team.TeamB;
+        role = PlayerRole.Attacker;
+
+        Vector3 center = confettiSpawnPos != null ? confettiSpawnPos.position : Vector3.zero;
+        Vector3 randomOffset = UnityEngine.Random.insideUnitSphere * 5f;
+        randomOffset.y = 0f;
+        if (NavMesh.SamplePosition(center + randomOffset, out NavMeshHit navHit, 10f, NavMesh.AllAreas))
+        {
+            return navHit.position;
+        }
+
+        return center;
     }
 
     public void ReshuffleAvatars()
     {
-        for (int s = 0;  s < spectators.Count; s++)
+        for (int i = 0; i < avatars.Count; i++)
         {
-            Destroy(spectators[s].gameObject);
+            if (avatars[i] != null)
+            {
+                Destroy(avatars[i].gameObject);
+            }
         }
-        for (int p = 0; p < players.Count; p++)
-        {
-            Destroy(players[p].gameObject);
-        }
-        spectators.Clear();
-        players.Clear();
-
-        spectatorPosCache.Clear();
-        for (int i = 0; i < spectatorPos.Count; i++)
-        {
-            spectatorPosCache.Add(spectatorPos[i]);
-        }
+        avatars.Clear();
+        _avatarDictionary.Clear();
 
         for (int i = activeAvatars.Count - 1; i > 0; i--)
         {
@@ -207,93 +251,24 @@ public class GameManager : MonoBehaviour
         {
             SpawnAvatar(activeAvatars[i]);
         }
+
+        OnAvatarsChanged?.Invoke();
     }
 
     public void ClearAll()
     {
-        for (int s = 0;  s < spectators.Count; s++)
+        for (int i = 0; i < avatars.Count; i++)
         {
-            Destroy(spectators[s].gameObject);
+            if (avatars[i] != null)
+            {
+                Destroy(avatars[i].gameObject);
+            }
         }
-        for (int p = 0; p < players.Count; p++)
-        {
-            Destroy(players[p].gameObject);
-        }
-        spectators.Clear();
-        players.Clear();
-
-        spectatorPosCache.Clear();
-        for (int i = 0; i < spectatorPos.Count; i++)
-        {
-            spectatorPosCache.Add(spectatorPos[i]);
-        }
-
+        avatars.Clear();
         activeAvatars.Clear();
         _avatarDictionary.Clear();
-        OnAvatarsChanged?.Invoke();
-    }
+        _knownFileWriteTicks.Clear();
 
-
-    public void SpawnPlayer(string file = null)
-    {
-        PlayerPos newPos = playerPos[players.Count];
-        GameObject newplayer = Instantiate(PlayerPrefab, newPos.transform.position, Quaternion.identity);
-        SoccerPlayer newPlayerScript = newplayer.GetComponent<SoccerPlayer>();
-        players.Add(newPlayerScript);
-
-        newPlayerScript.team = playerPos[players.Count - 1].team;
-        newPlayerScript.role = playerPos[players.Count - 1].role;
-
-        if (file != null)
-        {
-            newPlayerScript.rend.material.mainTexture = LoadTexture(file);
-            string name = Path.GetFileNameWithoutExtension(file).Split('_')[0];
-            newPlayerScript.nameTag.text = name;
-            newPlayerScript.avatarName = name; 
-        }
-
-        if (newPlayerScript.team == Team.TeamA)
-        {
-            newPlayerScript.nameTag.color = TeamAColor;
-        }
-        else if (newPlayerScript.team == Team.TeamB)
-        {
-            newPlayerScript.nameTag.color = TeamBColor;
-        }
-
-        newPlayerScript.originalY = newplayer.transform.position.y;
-
-        if (!string.IsNullOrEmpty(newPlayerScript.avatarName))
-        {
-            _avatarDictionary[newPlayerScript.avatarName] = newPlayerScript;
-        }
-        OnAvatarsChanged?.Invoke();
-    }
-
-    public void SpawnSpectator(string file = null)
-    {
-        int randomIndex = UnityEngine.Random.Range(0, spectatorPosCache.Count);
-        Transform newPos = spectatorPosCache[randomIndex];
-        spectatorPosCache.RemoveAt(randomIndex);
-
-        GameObject newSpectator = Instantiate(SpectatorPrefab, newPos.transform.position, newPos.transform.rotation);
-        Spectator newSpectatorScript = newSpectator.GetComponent<Spectator>();
-        spectators.Add(newSpectatorScript);
-
-        if (file != null)
-        {
-            newSpectatorScript.rend.material.mainTexture = LoadTexture(file);
-            string name = Path.GetFileNameWithoutExtension(file).Split('_')[0];
-            newSpectatorScript.nameTag.text = name;
-            newSpectatorScript.avatarName = name; 
-        }
-
-        newSpectatorScript.nameTag.color = NeutralColor;
-
-        if (!string.IsNullOrEmpty(newSpectatorScript.avatarName))
-        {
-            _avatarDictionary[newSpectatorScript.avatarName] = newSpectatorScript;
-        }
         OnAvatarsChanged?.Invoke();
     }
 
@@ -301,55 +276,42 @@ public class GameManager : MonoBehaviour
     {
         while (true)
         {
-            TryAddNewAvatar();
+            TryAddExistingAvatars();
             yield return new WaitForSeconds(checkInterval);
         }
-    }
-
-
-    void TryAddNewAvatar()
-    {
-        string[] files = GetFiles();
-
-        if (files == null || files.Length == 0)
-            return;
-
-        string newestFile = files
-            .OrderByDescending(f => File.GetLastWriteTime(f))
-            .FirstOrDefault();
-
-        float writeTime = File.GetLastWriteTime(newestFile).Ticks;
-
-        if (newestFile == lastFilePath && writeTime == lastWriteTime)
-            return;
-
-        lastFilePath = newestFile;
-        lastWriteTime = writeTime;
-
-        SpawnAvatar(newestFile);
-        activeAvatars.Add(newestFile);
     }
 
     void TryAddExistingAvatars()
     {
         string[] files = GetFiles();
-
         if (files == null || files.Length == 0)
             return;
 
+        // Spawn every newly added or updated image file without any avatar count limit.
+        Array.Sort(files, (a, b) => File.GetLastWriteTime(a).CompareTo(File.GetLastWriteTime(b)));
+
         for (int i = 0; i < files.Length; i++)
         {
-            string newestFile = files[i];
-            float writeTime = File.GetLastWriteTime(newestFile).Ticks;
+            string file = files[i];
+            long writeTicks = File.GetLastWriteTime(file).Ticks;
 
-            if (newestFile == lastFilePath && writeTime == lastWriteTime)
-                return;
+            if (_knownFileWriteTicks.TryGetValue(file, out long previousTicks))
+            {
+                if (previousTicks == writeTicks)
+                    continue;
 
-            lastFilePath = newestFile;
-            lastWriteTime = writeTime;
+                _knownFileWriteTicks[file] = writeTicks;
+                string updatedName = Path.GetFileNameWithoutExtension(file).Split('_')[0];
+                if (_avatarDictionary.TryGetValue(updatedName, out Avatar existingAvatar) && existingAvatar != null)
+                {
+                    existingAvatar.rend.material.mainTexture = LoadTexture(file);
+                }
+                continue;
+            }
 
-            SpawnAvatar(newestFile);
-            activeAvatars.Add(newestFile);
+            _knownFileWriteTicks[file] = writeTicks;
+            SpawnAvatar(file);
+            activeAvatars.Add(file);
         }
     }
 
@@ -358,17 +320,14 @@ public class GameManager : MonoBehaviour
         if (string.IsNullOrEmpty(folderPath) || !Directory.Exists(folderPath))
             return null;
 
-        string[] files = Directory.GetFiles(folderPath)
+        return Directory.GetFiles(folderPath)
             .Where(f =>
             {
                 string ext = Path.GetExtension(f).ToLower();
                 return ext == ".png" || ext == ".jpg" || ext == ".jpeg";
             })
             .ToArray();
-
-        return files;
     }
-
 
     Texture2D LoadTexture(string file)
     {
@@ -385,7 +344,6 @@ public class GameManager : MonoBehaviour
         return tex;
     }
 
-
     [ContextMenu("Spawn Avatar")]
     public void SpawnAvatarFromEditor()
     {
@@ -395,18 +353,34 @@ public class GameManager : MonoBehaviour
     [ContextMenu("Spawn All")]
     public void SpawnAllAvatarFromEditor()
     {
-        for (int i = 0; i < spectators.Count + playerPos.Count; i++)
+        int count = Mathf.Max(1, avatarSpawnPositions.Count);
+        for (int i = 0; i < count; i++)
         {
             SpawnAvatar();
         }
     }
 
-    private Dictionary<string, object> _avatarDictionary = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-    public event Action OnAvatarsChanged;
-
     public List<string> GetActiveAvatarNames()
     {
         return _avatarDictionary.Keys.ToList();
+    }
+
+    public Transform GetRandomOtherAvatarTransform(Component requester)
+    {
+        List<Transform> candidates = new List<Transform>();
+
+        foreach (Avatar avatar in avatars)
+        {
+            if (avatar != null && avatar != requester && avatar.gameObject.activeInHierarchy)
+            {
+                candidates.Add(avatar.transform);
+            }
+        }
+
+        if (candidates.Count == 0)
+            return null;
+
+        return candidates[UnityEngine.Random.Range(0, candidates.Count)];
     }
 
     public void HandleEmote(string name, string emote)
@@ -419,22 +393,16 @@ public class GameManager : MonoBehaviour
 
         if (targetName.Equals("all", StringComparison.OrdinalIgnoreCase) || targetName == "*")
         {
-            foreach (SoccerPlayer sp in players)
+            foreach (Avatar avatar in avatars)
             {
-                if (sp != null) sp.PlayEmote(command);
-            }
-
-            foreach (Spectator s in spectators)
-            {
-                if (s != null) s.PlayEmote(command);
+                if (avatar != null) avatar.PlayEmote(command);
             }
             return;
         }
 
-        if (_avatarDictionary.TryGetValue(targetName, out object avatar))
+        if (_avatarDictionary.TryGetValue(targetName, out Avatar targetAvatar))
         {
-            if (avatar is SoccerPlayer sp) sp.PlayEmote(command);
-            else if (avatar is Spectator s) s.PlayEmote(command);
+            if (targetAvatar != null) targetAvatar.PlayEmote(command);
         }
         else
         {

@@ -180,7 +180,7 @@ GameObject:
   - component: {fileID: 2281457820357872696}
   - component: {fileID: 1235164727636297443}
   m_Layer: 0
-  m_Name: SoccerPlayer
+  m_Name: Avatar
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -320,7 +320,7 @@ MonoBehaviour:
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 887dfc7c171a98b438e23fd97ff8816e, type: 3}
   m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::SoccerPlayer
+  m_EditorClassIdentifier: Assembly-CSharp::Avatar
   team: 0
   role: 2
   kickSpreadAngle: 30
