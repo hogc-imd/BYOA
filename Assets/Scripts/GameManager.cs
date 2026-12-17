@@ -71,8 +71,36 @@ public class GameManager : MonoBehaviour
     [Tooltip("Maximum delay in seconds before an avatar triggers its next random behavior.")]
     public float randomBehaviorMaxInterval = 12f;
 
+    [Header("Ski Lift Queue Settings")]
+    [Tooltip("Maximum number of avatars sent up on the ski lift in one batch.")]
+    public int skiLiftBatchSize = 10;
+    [Tooltip("Interval in seconds between ski lift batch departures.")]
+    public float skiLiftBatchInterval = 8f;
+    [Tooltip("Small delay in seconds between avatars inside the same batch so they space out along the cable.")]
+    public float skiLiftBatchStagger = 0.25f;
+    [Tooltip("Viewport coordinate (x, y) at the front of the ski rental house queue.")]
+    public Vector2 skiQueueHeadViewport = new Vector2(0.17f, 0.185f);
+
+    [Header("Idle Crowd Management")]
+    [Tooltip("Seconds without a WebSocket command before an active avatar returns to the idle pool.")]
+    public float commandIdleTimeout = 60f;
+    [Tooltip("Number of rotating idleOutside groups.")]
+    public int idleOutsideGroupCount = 3;
+    [Tooltip("Maximum avatars in each idleOutside group.")]
+    public int idleOutsideGroupSize = 10;
+    [Tooltip("Interval in seconds between swapping one idleOutside group with idleCrowd.")]
+    public float idleSwapInterval = 60f;
+    [Tooltip("Exact viewport coordinate (x, y) inside the ski rental house where idleCrowd avatars hide.")]
+    public Vector2 idleCrowdHideViewport = new Vector2(0.125f, 0.195f);
+
     private readonly Dictionary<string, long> _knownFileWriteTicks = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Avatar> _avatarDictionary = new Dictionary<string, Avatar>(StringComparer.OrdinalIgnoreCase);
+    private readonly List<Avatar> _skiQueue = new List<Avatar>();
+    private readonly HashSet<Avatar> _readyForSkiLift = new HashSet<Avatar>();
+    private readonly List<List<Avatar>> _idleOutsideGroups = new List<List<Avatar>>();
+    private readonly List<Avatar> _idleCrowd = new List<Avatar>();
+    private readonly HashSet<Avatar> _activeCommandAvatars = new HashSet<Avatar>();
+    private int _nextSwapGroupIndex = 0;
     public event Action OnAvatarsChanged;
 
     void Awake()
@@ -84,6 +112,8 @@ public class GameManager : MonoBehaviour
         }
         Instance = this;
         DontDestroyOnLoad(gameObject);
+
+        EnsureIdleGroupContainers();
 
         folderPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
@@ -112,6 +142,9 @@ public class GameManager : MonoBehaviour
     {
         TryAddExistingAvatars();
         StartCoroutine(FolderWatcher());
+        StartCoroutine(SkiLiftBatchWatcher());
+        StartCoroutine(IdleTimeoutWatcher());
+        StartCoroutine(IdleGroupSwapWatcher());
     }
 
     public void Update()
@@ -190,6 +223,12 @@ public class GameManager : MonoBehaviour
         }
 
         Vector3 spawnPosition = GetSpawnPosition(avatars.Count, out Team team, out PlayerRole role);
+        bool spawnHiddenInCrowd = !HasOpenIdleOutsideSlot();
+        if (spawnHiddenInCrowd)
+        {
+            spawnPosition = GetIdleCrowdHideWorldPoint(spawnPosition.y);
+        }
+
         GameObject newAvatarObj = Instantiate(AvatarPrefab, spawnPosition, Quaternion.identity);
         Avatar newAvatar = newAvatarObj.GetComponent<Avatar>();
         avatars.Add(newAvatar);
@@ -217,6 +256,8 @@ public class GameManager : MonoBehaviour
         {
             _avatarDictionary[newAvatar.avatarName] = newAvatar;
         }
+
+        AssignToIdlePool(newAvatar, snapHiddenImmediately: spawnHiddenInCrowd);
 
         OnAvatarsChanged?.Invoke();
     }
@@ -324,6 +365,9 @@ public class GameManager : MonoBehaviour
         }
         avatars.Clear();
         _avatarDictionary.Clear();
+        _skiQueue.Clear();
+        _readyForSkiLift.Clear();
+        ClearCrowdGroups();
 
         for (int i = activeAvatars.Count - 1; i > 0; i--)
         {
@@ -352,6 +396,9 @@ public class GameManager : MonoBehaviour
         activeAvatars.Clear();
         _avatarDictionary.Clear();
         _knownFileWriteTicks.Clear();
+        _skiQueue.Clear();
+        _readyForSkiLift.Clear();
+        ClearCrowdGroups();
 
         OnAvatarsChanged?.Invoke();
     }
@@ -455,7 +502,7 @@ public class GameManager : MonoBehaviour
 
         foreach (Avatar avatar in avatars)
         {
-            if (avatar != null && avatar != requester && avatar.gameObject.activeInHierarchy)
+            if (avatar != null && avatar != requester && avatar.IsOutsideVisible)
             {
                 candidates.Add(avatar.transform);
             }
@@ -479,18 +526,347 @@ public class GameManager : MonoBehaviour
         {
             foreach (Avatar avatar in avatars)
             {
-                if (avatar != null) avatar.PlayEmote(command);
+                if (avatar != null)
+                {
+                    ActivateAvatarFromWebSocket(avatar);
+                    avatar.PlayEmote(command);
+                }
             }
             return;
         }
 
         if (_avatarDictionary.TryGetValue(targetName, out Avatar targetAvatar))
         {
-            if (targetAvatar != null) targetAvatar.PlayEmote(command);
+            if (targetAvatar != null)
+            {
+                ActivateAvatarFromWebSocket(targetAvatar);
+                targetAvatar.PlayEmote(command);
+            }
         }
         else
         {
             Debug.LogWarning("Avatar " + targetName + " not found in dictionary!");
+        }
+    }
+
+    private void EnsureIdleGroupContainers()
+    {
+        int desiredGroups = Mathf.Max(1, idleOutsideGroupCount);
+        while (_idleOutsideGroups.Count < desiredGroups)
+        {
+            _idleOutsideGroups.Add(new List<Avatar>());
+        }
+    }
+
+    private void ClearCrowdGroups()
+    {
+        for (int i = 0; i < _idleOutsideGroups.Count; i++)
+        {
+            _idleOutsideGroups[i].Clear();
+        }
+        _idleCrowd.Clear();
+        _activeCommandAvatars.Clear();
+        _nextSwapGroupIndex = 0;
+    }
+
+    private bool HasOpenIdleOutsideSlot()
+    {
+        EnsureIdleGroupContainers();
+        int maxPerGroup = Mathf.Max(1, idleOutsideGroupSize);
+        for (int i = 0; i < _idleOutsideGroups.Count; i++)
+        {
+            if (_idleOutsideGroups[i].Count < maxPerGroup)
+                return true;
+        }
+        return false;
+    }
+
+    private int FindSmallestOpenIdleOutsideGroup()
+    {
+        EnsureIdleGroupContainers();
+        int maxPerGroup = Mathf.Max(1, idleOutsideGroupSize);
+        int bestIdx = -1;
+        int bestCount = int.MaxValue;
+
+        for (int i = 0; i < _idleOutsideGroups.Count; i++)
+        {
+            int count = _idleOutsideGroups[i].Count;
+            if (count < maxPerGroup && count < bestCount)
+            {
+                bestCount = count;
+                bestIdx = i;
+            }
+        }
+
+        return bestIdx;
+    }
+
+    private void RemoveFromIdleGroups(Avatar avatar)
+    {
+        for (int i = 0; i < _idleOutsideGroups.Count; i++)
+        {
+            _idleOutsideGroups[i].Remove(avatar);
+        }
+        _idleCrowd.Remove(avatar);
+    }
+
+    private Vector3 GetIdleCrowdHideWorldPoint(float planeY)
+    {
+        if (TryGetAreaPoint(idleCrowdHideViewport.x, idleCrowdHideViewport.y, planeY, out Vector3 worldPoint))
+        {
+            return worldPoint;
+        }
+
+        return new Vector3(-13.5f, planeY, 2.5f);
+    }
+
+    private void AssignToIdlePool(Avatar avatar, bool snapHiddenImmediately)
+    {
+        if (avatar == null)
+            return;
+
+        _activeCommandAvatars.Remove(avatar);
+        RemoveFromIdleGroups(avatar);
+
+        int openGroup = FindSmallestOpenIdleOutsideGroup();
+        if (openGroup >= 0)
+        {
+            _idleOutsideGroups[openGroup].Add(avatar);
+            avatar.EnterIdleOutside(openGroup);
+        }
+        else
+        {
+            if (!_idleCrowd.Contains(avatar))
+            {
+                _idleCrowd.Add(avatar);
+            }
+            avatar.EnterIdleCrowd(GetIdleCrowdHideWorldPoint(avatar.originalY), snapHiddenImmediately);
+        }
+    }
+
+    private void ActivateAvatarFromWebSocket(Avatar avatar)
+    {
+        if (avatar == null)
+            return;
+
+        bool cameFromIdleOutside = avatar.crowdState == AvatarCrowdState.IdleOutside;
+        RemoveFromIdleGroups(avatar);
+        _activeCommandAvatars.Add(avatar);
+        avatar.MarkActiveFromWebSocket();
+
+        if (cameFromIdleOutside)
+        {
+            TopUpIdleOutsideGroups();
+        }
+    }
+
+    private void TopUpIdleOutsideGroups()
+    {
+        if (_idleCrowd.Count == 0)
+            return;
+
+        while (_idleCrowd.Count > 0)
+        {
+            int openGroup = FindSmallestOpenIdleOutsideGroup();
+            if (openGroup < 0)
+                break;
+
+            Avatar promoted = _idleCrowd[0];
+            _idleCrowd.RemoveAt(0);
+
+            if (promoted == null || !promoted.gameObject.activeInHierarchy)
+                continue;
+
+            _idleOutsideGroups[openGroup].Add(promoted);
+            Vector3? walkOutPoint = TryGetRandomWalkablePoint(promoted.originalY, out Vector3 pt) ? pt : (Vector3?)null;
+            promoted.EnterIdleOutside(openGroup, walkOutPoint);
+        }
+    }
+
+    private IEnumerator IdleTimeoutWatcher()
+    {
+        while (true)
+        {
+            yield return new WaitForSeconds(1f);
+
+            float timeout = Mathf.Max(5f, commandIdleTimeout);
+            List<Avatar> expired = null;
+
+            foreach (Avatar avatar in _activeCommandAvatars)
+            {
+                if (avatar == null || !avatar.gameObject.activeInHierarchy)
+                {
+                    if (expired == null) expired = new List<Avatar>();
+                    expired.Add(avatar);
+                    continue;
+                }
+
+                if (!avatar.IsPerformingBehavior && Time.time - avatar.lastWebSocketCommandTime >= timeout)
+                {
+                    if (expired == null) expired = new List<Avatar>();
+                    expired.Add(avatar);
+                }
+            }
+
+            if (expired != null)
+            {
+                for (int i = 0; i < expired.Count; i++)
+                {
+                    Avatar avatar = expired[i];
+                    _activeCommandAvatars.Remove(avatar);
+                    if (avatar != null && avatar.gameObject.activeInHierarchy)
+                    {
+                        AssignToIdlePool(avatar, snapHiddenImmediately: false);
+                    }
+                }
+            }
+
+            TopUpIdleOutsideGroups();
+        }
+    }
+
+    private IEnumerator IdleGroupSwapWatcher()
+    {
+        while (true)
+        {
+            yield return new WaitForSeconds(Mathf.Max(5f, idleSwapInterval));
+
+            EnsureIdleGroupContainers();
+            _idleCrowd.RemoveAll(a => a == null || !a.gameObject.activeInHierarchy);
+
+            if (_idleCrowd.Count == 0 || _idleOutsideGroups.Count == 0)
+                continue;
+
+            int groupIdx = _nextSwapGroupIndex % _idleOutsideGroups.Count;
+            _nextSwapGroupIndex = (_nextSwapGroupIndex + 1) % _idleOutsideGroups.Count;
+
+            List<Avatar> group = _idleOutsideGroups[groupIdx];
+            group.RemoveAll(a => a == null || !a.gameObject.activeInHierarchy);
+
+            int swapCount = Mathf.Min(group.Count, _idleCrowd.Count);
+            if (swapCount <= 0)
+                continue;
+
+            List<Avatar> outgoing = new List<Avatar>(swapCount);
+            for (int i = 0; i < swapCount; i++)
+            {
+                outgoing.Add(group[0]);
+                group.RemoveAt(0);
+            }
+
+            List<Avatar> incoming = new List<Avatar>(swapCount);
+            for (int i = 0; i < swapCount; i++)
+            {
+                incoming.Add(_idleCrowd[0]);
+                _idleCrowd.RemoveAt(0);
+            }
+
+            for (int i = 0; i < outgoing.Count; i++)
+            {
+                Avatar avatar = outgoing[i];
+                _idleCrowd.Add(avatar);
+                avatar.EnterIdleCrowd(GetIdleCrowdHideWorldPoint(avatar.originalY), snapImmediately: false);
+            }
+
+            for (int i = 0; i < incoming.Count; i++)
+            {
+                Avatar avatar = incoming[i];
+                group.Add(avatar);
+                Vector3? walkOutPoint = TryGetRandomWalkablePoint(avatar.originalY, out Vector3 pt) ? pt : (Vector3?)null;
+                avatar.EnterIdleOutside(groupIdx, walkOutPoint);
+            }
+
+            Debug.Log($"Swapped idleOutside group {groupIdx} ({swapCount} avatars) with idleCrowd (remaining in idleCrowd: {_idleCrowd.Count}).");
+        }
+    }
+
+    public int RegisterForSkiQueue(Avatar avatar)
+    {
+        if (avatar == null)
+            return 0;
+
+        if (!_skiQueue.Contains(avatar))
+        {
+            _skiQueue.Add(avatar);
+        }
+
+        return _skiQueue.IndexOf(avatar);
+    }
+
+    public void MarkReadyForSkiLift(Avatar avatar)
+    {
+        if (avatar == null)
+            return;
+
+        if (!_skiQueue.Contains(avatar))
+        {
+            _skiQueue.Add(avatar);
+        }
+
+        _readyForSkiLift.Add(avatar);
+    }
+
+    public void LeaveSkiQueue(Avatar avatar)
+    {
+        if (avatar == null)
+            return;
+
+        _skiQueue.Remove(avatar);
+        _readyForSkiLift.Remove(avatar);
+    }
+
+    public int GetSkiQueueIndex(Avatar avatar)
+    {
+        return avatar != null ? _skiQueue.IndexOf(avatar) : -1;
+    }
+
+    public Vector2 GetSkiQueueSlotViewport(int queueIndex)
+    {
+        int idx = Mathf.Max(0, queueIndex);
+        int row = idx / 5;
+        int col = idx % 5;
+
+        float vx = Mathf.Clamp(skiQueueHeadViewport.x - col * 0.018f, 0.06f, 0.21f);
+        float vy = Mathf.Clamp(skiQueueHeadViewport.y + (row % 3) * 0.016f, 0.16f, 0.22f);
+        return new Vector2(vx, vy);
+    }
+
+    private IEnumerator SkiLiftBatchWatcher()
+    {
+        while (true)
+        {
+            yield return new WaitForSeconds(Mathf.Max(1f, skiLiftBatchInterval));
+
+            if (_skiQueue.Count == 0 || _readyForSkiLift.Count == 0)
+                continue;
+
+            int maxBatch = Mathf.Max(1, skiLiftBatchSize);
+            List<Avatar> batch = new List<Avatar>(maxBatch);
+
+            for (int i = 0; i < _skiQueue.Count && batch.Count < maxBatch; i++)
+            {
+                Avatar candidate = _skiQueue[i];
+                if (candidate == null || !candidate.gameObject.activeInHierarchy)
+                    continue;
+
+                if (_readyForSkiLift.Contains(candidate))
+                {
+                    batch.Add(candidate);
+                }
+            }
+
+            if (batch.Count == 0)
+                continue;
+
+            for (int i = 0; i < batch.Count; i++)
+            {
+                Avatar rider = batch[i];
+                _skiQueue.Remove(rider);
+                _readyForSkiLift.Remove(rider);
+                rider.ApproveSkiLiftBoarding(i * Mathf.Max(0f, skiLiftBatchStagger));
+            }
+
+            Debug.Log($"Ski Lift departed with {batch.Count} avatar(s). Remaining in queue: {_skiQueue.Count}");
         }
     }
 }

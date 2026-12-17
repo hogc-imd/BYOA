@@ -18,6 +18,13 @@ public enum PlayerRole
     Attacker
 }
 
+public enum AvatarCrowdState
+{
+    IdleOutside,
+    IdleCrowd,
+    Active
+}
+
 /// <summary>
 /// Controls an avatar on the stadium plane with default NavMesh wandering
 /// and WebSocket-triggered behaviors (jump, throw snowball, ski slope).
@@ -140,6 +147,13 @@ public class Avatar : MonoBehaviour
     [NonSerialized] public float originalY;
     [NonSerialized] public Vector3 homePosition;
     [NonSerialized] public bool isCarryingBall = false;
+    [NonSerialized] public AvatarCrowdState crowdState = AvatarCrowdState.IdleOutside;
+    [NonSerialized] public int idleOutsideGroupIndex = -1;
+    [NonSerialized] public float lastWebSocketCommandTime = -999f;
+    [NonSerialized] public bool isHiddenInCrowd;
+
+    public bool IsPerformingBehavior => isPerformingBehavior;
+    public bool IsOutsideVisible => gameObject.activeInHierarchy && !isHiddenInCrowd && crowdState != AvatarCrowdState.IdleCrowd;
 
     private static Material _sharedNameTagMaterial;
 
@@ -159,6 +173,7 @@ public class Avatar : MonoBehaviour
     private Coroutine wanderCoroutine;
     private Coroutine activeBehaviorCoroutine;
     private Coroutine randomBehaviorCoroutine;
+    private Coroutine hideInCrowdCoroutine;
     private GameObject activeSnowball;
     private GameObject activeGiftBox;
     private Transform headBone;
@@ -170,6 +185,9 @@ public class Avatar : MonoBehaviour
     private readonly System.Collections.Generic.List<GameObject> activeMusicNotes = new System.Collections.Generic.List<GameObject>();
     private bool isPerformingBehavior;
     private bool isDancing;
+    private bool isSkiingActive;
+    private bool skiLiftBoarded;
+    private float skiLiftLaunchDelay;
     private float danceBlendWeight;
     private readonly System.Collections.Generic.List<DanceJoint> danceJoints = new System.Collections.Generic.List<DanceJoint>();
 
@@ -203,7 +221,8 @@ public class Avatar : MonoBehaviour
             agent.obstacleAvoidanceType = ObstacleAvoidanceType.HighQualityObstacleAvoidance;
             agent.avoidancePriority = Random.Range(0, 100);
 
-            if (!agent.isOnNavMesh && NavMesh.SamplePosition(transform.position, out NavMeshHit hit, 10f, NavMesh.AllAreas))
+            if (!isHiddenInCrowd && agent.enabled && !agent.isOnNavMesh &&
+                NavMesh.SamplePosition(transform.position, out NavMeshHit hit, 10f, NavMesh.AllAreas))
             {
                 agent.Warp(hit.position);
                 originalY = transform.position.y;
@@ -244,7 +263,170 @@ public class Avatar : MonoBehaviour
     void OnDisable()
     {
         randomBehaviorCoroutine = null;
+        if (hideInCrowdCoroutine != null)
+        {
+            StopCoroutine(hideInCrowdCoroutine);
+            hideInCrowdCoroutine = null;
+        }
         CleanupBehaviorState();
+    }
+
+    public void MarkActiveFromWebSocket()
+    {
+        lastWebSocketCommandTime = Time.time;
+        crowdState = AvatarCrowdState.Active;
+        idleOutsideGroupIndex = -1;
+
+        StopHideCoroutine();
+        EnsureOutOfHideSpot();
+    }
+
+    public void EnterIdleOutside(int groupIndex, Vector3? walkOutTarget = null)
+    {
+        crowdState = AvatarCrowdState.IdleOutside;
+        idleOutsideGroupIndex = groupIndex;
+
+        StopHideCoroutine();
+        EnsureOutOfHideSpot();
+
+        if (walkOutTarget.HasValue && !isPerformingBehavior &&
+            agent != null && agent.enabled && agent.isOnNavMesh)
+        {
+            agent.speed = defaultAgentSpeed;
+            agent.isStopped = false;
+            agent.SetDestination(walkOutTarget.Value);
+            PlayAnimation("Walk");
+        }
+    }
+
+    public void EnterIdleCrowd(Vector3 exactHidePoint, bool snapImmediately = false)
+    {
+        if (activeBehaviorCoroutine != null)
+        {
+            StopCoroutine(activeBehaviorCoroutine);
+            activeBehaviorCoroutine = null;
+        }
+
+        CleanupBehaviorState();
+        isPerformingBehavior = false;
+
+        crowdState = AvatarCrowdState.IdleCrowd;
+        idleOutsideGroupIndex = -1;
+        StopHideCoroutine();
+
+        if (snapImmediately)
+        {
+            ParkAtExactHidePoint(exactHidePoint);
+        }
+        else
+        {
+            hideInCrowdCoroutine = StartCoroutine(MoveToIdleCrowdSpotRoutine(exactHidePoint));
+        }
+    }
+
+    private void StopHideCoroutine()
+    {
+        if (hideInCrowdCoroutine != null)
+        {
+            StopCoroutine(hideInCrowdCoroutine);
+            hideInCrowdCoroutine = null;
+        }
+    }
+
+    private void EnsureOutOfHideSpot()
+    {
+        if (!isHiddenInCrowd)
+            return;
+
+        isHiddenInCrowd = false;
+        if (agent != null)
+        {
+            agent.enabled = true;
+            if (!agent.isOnNavMesh && NavMesh.SamplePosition(transform.position, out NavMeshHit hit, 8f, NavMesh.AllAreas))
+            {
+                agent.Warp(hit.position);
+            }
+            agent.speed = defaultAgentSpeed;
+            if (agent.isOnNavMesh)
+            {
+                agent.isStopped = false;
+            }
+        }
+    }
+
+    private void ParkAtExactHidePoint(Vector3 exactHidePoint)
+    {
+        isHiddenInCrowd = true;
+        if (agent != null)
+        {
+            if (agent.enabled && agent.isOnNavMesh)
+            {
+                agent.isStopped = true;
+                agent.ResetPath();
+            }
+            agent.enabled = false;
+        }
+
+        transform.position = new Vector3(exactHidePoint.x, originalY, exactHidePoint.z);
+        transform.localRotation = baseRotation;
+        PlayAnimation("Idle");
+    }
+
+    private IEnumerator MoveToIdleCrowdSpotRoutine(Vector3 exactHidePoint)
+    {
+        EnsureOutOfHideSpot();
+
+        if (agent != null)
+        {
+            if (!agent.enabled)
+            {
+                agent.enabled = true;
+            }
+
+            if (!agent.isOnNavMesh && NavMesh.SamplePosition(transform.position, out NavMeshHit navHit, 10f, NavMesh.AllAreas))
+            {
+                agent.Warp(navHit.position);
+            }
+
+            if (agent.isOnNavMesh)
+            {
+                agent.speed = defaultAgentSpeed;
+                agent.isStopped = false;
+                agent.SetDestination(exactHidePoint);
+                PlayAnimation("Walk");
+            }
+        }
+
+        float elapsed = 0f;
+        const float maxWalkTime = 15f;
+
+        while (crowdState == AvatarCrowdState.IdleCrowd && elapsed < maxWalkTime)
+        {
+            float flatDist = Vector2.Distance(
+                new Vector2(transform.position.x, transform.position.z),
+                new Vector2(exactHidePoint.x, exactHidePoint.z));
+
+            if (flatDist <= 0.65f)
+            {
+                break;
+            }
+
+            if (agent != null && agent.enabled && agent.isOnNavMesh &&
+                !agent.pathPending && agent.remainingDistance <= Mathf.Max(agent.stoppingDistance, 0.55f))
+            {
+                break;
+            }
+
+            elapsed += 0.1f;
+            yield return new WaitForSeconds(0.1f);
+        }
+
+        if (crowdState == AvatarCrowdState.IdleCrowd)
+        {
+            ParkAtExactHidePoint(exactHidePoint);
+        }
+
+        hideInCrowdCoroutine = null;
     }
 
     private void StartRandomBehaviorLoop()
@@ -267,7 +449,7 @@ public class Avatar : MonoBehaviour
         while (enabled && gameObject.activeInHierarchy)
         {
             GameManager gm = GameManager.Instance;
-            if (gm == null || !gm.ENABLE_RANDOM_BEHAVIOR)
+            if (gm == null || !gm.ENABLE_RANDOM_BEHAVIOR || crowdState != AvatarCrowdState.IdleOutside)
             {
                 isFirstTrigger = true;
                 yield return new WaitForSeconds(0.5f);
@@ -275,7 +457,8 @@ public class Avatar : MonoBehaviour
             }
 
             // Wait until any active behavior finishes before starting the next cooldown.
-            while (enabled && gameObject.activeInHierarchy && isPerformingBehavior)
+            while (enabled && gameObject.activeInHierarchy &&
+                   (isPerformingBehavior || crowdState != AvatarCrowdState.IdleOutside))
             {
                 yield return null;
             }
@@ -291,7 +474,7 @@ public class Avatar : MonoBehaviour
             while (enabled && gameObject.activeInHierarchy && elapsed < delay)
             {
                 gm = GameManager.Instance;
-                if (gm == null || !gm.ENABLE_RANDOM_BEHAVIOR)
+                if (gm == null || !gm.ENABLE_RANDOM_BEHAVIOR || crowdState != AvatarCrowdState.IdleOutside)
                     break;
 
                 if (isPerformingBehavior)
@@ -305,7 +488,7 @@ public class Avatar : MonoBehaviour
             }
 
             gm = GameManager.Instance;
-            if (elapsed < 0f || gm == null || !gm.ENABLE_RANDOM_BEHAVIOR)
+            if (elapsed < 0f || gm == null || !gm.ENABLE_RANDOM_BEHAVIOR || crowdState != AvatarCrowdState.IdleOutside)
                 continue;
 
             if (isPerformingBehavior)
@@ -352,7 +535,10 @@ public class Avatar : MonoBehaviour
             case "ski":
             case "ski_slope":
             case "skislope":
-                StartExclusiveBehavior(SkiSlopeRoutine());
+                if (!isSkiingActive)
+                {
+                    StartExclusiveBehavior(SkiSlopeRoutine());
+                }
                 break;
 
             case "open_gift":
@@ -392,8 +578,16 @@ public class Avatar : MonoBehaviour
     private void CleanupBehaviorState()
     {
         isDancing = false;
+        isSkiingActive = false;
+        skiLiftBoarded = false;
+        skiLiftLaunchDelay = 0f;
         danceBlendWeight = 0f;
         ResetDanceJoints();
+
+        if (GameManager.Instance != null)
+        {
+            GameManager.Instance.LeaveSkiQueue(this);
+        }
 
         if (activeSnowball != null)
         {
@@ -416,6 +610,10 @@ public class Avatar : MonoBehaviour
             if (!agent.enabled)
             {
                 agent.enabled = true;
+            }
+            if (!agent.isOnNavMesh && NavMesh.SamplePosition(new Vector3(transform.position.x, originalY, transform.position.z), out NavMeshHit navHit, 10f, NavMesh.AllAreas))
+            {
+                agent.Warp(navHit.position);
             }
             agent.speed = defaultAgentSpeed;
             if (agent.isOnNavMesh)
@@ -861,13 +1059,26 @@ public class Avatar : MonoBehaviour
         PlayAnimation("Idle");
     }
 
+    public void ApproveSkiLiftBoarding(float launchDelay)
+    {
+        skiLiftLaunchDelay = launchDelay;
+        skiLiftBoarded = true;
+    }
+
     private IEnumerator SkiSlopeRoutine()
     {
-        Vector3 rentalHouseFront = GetAreaWaypoint(0.165f, 0.185f, new Vector3(-11.0f, originalY, 2.5f));
+        isSkiingActive = true;
+        skiLiftBoarded = false;
+        skiLiftLaunchDelay = 0f;
+
+        GameManager gm = GameManager.Instance;
+        int queueIndex = gm != null ? gm.RegisterForSkiQueue(this) : 0;
+        Vector2 queueViewport = gm != null ? gm.GetSkiQueueSlotViewport(queueIndex) : new Vector2(0.165f, 0.185f);
+        Vector3 queueSpot = GetAreaWaypoint(queueViewport.x, queueViewport.y, new Vector3(-11.0f, originalY, 2.5f));
         Vector3 slopeEndSpot = GetAreaWaypoint(0.19f, 0.17f, new Vector3(-10.0f, originalY, 2.2f));
 
-        // 1. Move to the ski rental house on the left.
-        IEnumerator moveToHouse = MoveToPointRoutine(rentalHouseFront, defaultAgentSpeed, 0f, 0f, 0f, 12f);
+        // 1. Walk to the ski rental house queue on the left.
+        IEnumerator moveToHouse = MoveToPointRoutine(queueSpot, defaultAgentSpeed, 0f, 0f, 0f, 12f);
         while (moveToHouse.MoveNext())
         {
             yield return moveToHouse.Current;
@@ -878,14 +1089,56 @@ public class Avatar : MonoBehaviour
             agent.isStopped = true;
         }
         PlayAnimation("Idle");
-        yield return new WaitForSeconds(0.25f);
+
+        // 2. Wait in the community queue until the ski lift dispatches a batch (every 8s, up to 10 people).
+        if (gm != null)
+        {
+            gm.MarkReadyForSkiLift(this);
+            int lastKnownIndex = gm.GetSkiQueueIndex(this);
+
+            while (!skiLiftBoarded && enabled && gameObject.activeInHierarchy)
+            {
+                int currentIndex = gm.GetSkiQueueIndex(this);
+                if (currentIndex >= 0 && currentIndex != lastKnownIndex)
+                {
+                    lastKnownIndex = currentIndex;
+                    Vector2 updatedSlot = gm.GetSkiQueueSlotViewport(currentIndex);
+                    Vector3 updatedPos = GetAreaWaypoint(updatedSlot.x, updatedSlot.y, queueSpot);
+                    if (agent != null && agent.enabled && agent.isOnNavMesh)
+                    {
+                        agent.speed = defaultAgentSpeed * 0.7f;
+                        agent.isStopped = false;
+                        agent.SetDestination(updatedPos);
+                        PlayAnimation("Walk");
+                    }
+                }
+
+                if (agent != null && agent.enabled && agent.isOnNavMesh &&
+                    !agent.pathPending && agent.remainingDistance <= Mathf.Max(agent.stoppingDistance, 0.4f))
+                {
+                    agent.isStopped = true;
+                    PlayAnimation("Idle");
+                }
+
+                yield return new WaitForSeconds(0.15f);
+            }
+
+            if (skiLiftLaunchDelay > 0.001f)
+            {
+                yield return new WaitForSeconds(skiLiftLaunchDelay);
+            }
+        }
+        else
+        {
+            yield return new WaitForSeconds(0.25f);
+        }
 
         if (agent != null)
         {
             agent.enabled = false;
         }
 
-        // 2. Take the ski lift (10s) hanging below the grey cables from the rental house -> middle pole -> top slope pole.
+        // 3. Ride the ski lift (10s) hanging below the grey cables from the rental house -> middle pole -> top slope pole.
         PlayAnimation("Idle");
         Vector3[] liftPath = new Vector3[]
         {
@@ -907,7 +1160,7 @@ public class Avatar : MonoBehaviour
         // Equip skiing sunglasses and ski poles before skiing down the slope.
         EquipSkiGear();
 
-        // 3. Ski down from the top of the slope to in front of the ski rental house (3s to 7s).
+        // 4. Ski down from the top of the slope to in front of the ski rental house (3s to 7s).
         float minDown = Mathf.Min(skiDescentMinDuration, skiDescentMaxDuration);
         float maxDown = Mathf.Max(skiDescentMinDuration, skiDescentMaxDuration);
         float descentDuration = Random.Range(Mathf.Max(1f, minDown), Mathf.Max(1f, maxDown));
@@ -928,6 +1181,7 @@ public class Avatar : MonoBehaviour
         }
 
         UnequipSkiGear();
+        isSkiingActive = false;
 
         transform.position = new Vector3(slopeEndSpot.x, originalY, slopeEndSpot.z);
         transform.localRotation = baseRotation;
@@ -1190,7 +1444,7 @@ public class Avatar : MonoBehaviour
 
         while (enabled && gameObject.activeInHierarchy)
         {
-            if (isPerformingBehavior)
+            if (isPerformingBehavior || crowdState == AvatarCrowdState.IdleCrowd || isHiddenInCrowd || hideInCrowdCoroutine != null)
             {
                 yield return null;
                 continue;
@@ -1216,7 +1470,8 @@ public class Avatar : MonoBehaviour
                     float moveElapsed = 0f;
                     float arrivalThreshold = Mathf.Max(agent.stoppingDistance, 0.5f);
 
-                    while (!isPerformingBehavior && agent != null && agent.enabled && agent.isOnNavMesh && moveElapsed < maxMoveTime)
+                    while (!isPerformingBehavior && crowdState != AvatarCrowdState.IdleCrowd && hideInCrowdCoroutine == null &&
+                           agent != null && agent.enabled && agent.isOnNavMesh && moveElapsed < maxMoveTime)
                     {
                         if (!agent.pathPending && agent.remainingDistance <= arrivalThreshold)
                         {
@@ -1228,7 +1483,7 @@ public class Avatar : MonoBehaviour
                     }
                 }
 
-                if (isPerformingBehavior)
+                if (isPerformingBehavior || crowdState == AvatarCrowdState.IdleCrowd || hideInCrowdCoroutine != null)
                     continue;
 
                 if (agent != null && agent.enabled && agent.isOnNavMesh)
@@ -1241,7 +1496,7 @@ public class Avatar : MonoBehaviour
 
             float waitTime = Random.Range(minWaitTime, maxWaitTime);
             float waited = 0f;
-            while (!isPerformingBehavior && waited < waitTime)
+            while (!isPerformingBehavior && crowdState != AvatarCrowdState.IdleCrowd && hideInCrowdCoroutine == null && waited < waitTime)
             {
                 waited += Time.deltaTime;
                 yield return null;
