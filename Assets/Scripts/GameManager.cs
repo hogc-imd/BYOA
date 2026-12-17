@@ -72,14 +72,29 @@ public class GameManager : MonoBehaviour
     public float randomBehaviorMaxInterval = 12f;
 
     [Header("Ski Lift Queue Settings")]
-    [Tooltip("Maximum number of avatars sent up on the ski lift in one batch.")]
+    [Tooltip("Maximum number of avatars carried in one cable car cabin batch.")]
     public int skiLiftBatchSize = 10;
-    [Tooltip("Interval in seconds between ski lift batch departures.")]
+    [Tooltip("Interval in seconds between cable car cabin departures.")]
     public float skiLiftBatchInterval = 8f;
-    [Tooltip("Small delay in seconds between avatars inside the same batch so they space out along the cable.")]
-    public float skiLiftBatchStagger = 0.25f;
-    [Tooltip("Exact viewport coordinate (x, y) inside the ski rental house where skiers gather before boarding the lift.")]
+    [Tooltip("Small stagger in seconds when dropping riders out of the cable car at the top of the slope.")]
+    public float skiLiftBatchStagger = 0.08f;
+    [Tooltip("Duration (in seconds) of the cable car ride along the cables from the house to the top of the slope.")]
+    public float cableCarRideDuration = 10f;
+    [Tooltip("Scale multiplier for the procedural cable car cabin.")]
+    public float cableCarScale = 1.0f;
+    [Tooltip("Forward pitch (degrees) tilting the cable car cabin toward the camera so avatars inside are clearly visible.")]
+    [Range(0f, 45f)]
+    public float cableCarFrontTilt = 30f;
+    [Tooltip("Exact viewport coordinate (x, y) inside the ski rental house where skiers gather before boarding the cable car.")]
     public Vector2 skiQueueHeadViewport = new Vector2(0.125f, 0.195f);
+    [Tooltip("Viewport coordinate (x, y) where the cable car enters the overhead cable above the ski rental house.")]
+    public Vector2 cableStartViewport = new Vector2(0.155f, 0.430f);
+    [Tooltip("Viewport coordinate (x, y) of the middle ski lift support pole pulley along the cable.")]
+    public Vector2 cableMidPoleViewport = new Vector2(0.388f, 0.625f);
+    [Tooltip("Viewport coordinate (x, y) of the top mountain cable support pole.")]
+    public Vector2 cableTopPoleViewport = new Vector2(0.883f, 0.945f);
+    [Tooltip("Viewport coordinate (x, y) at the top of the ski slope where the cable car drops off riders.")]
+    public Vector2 cableSlopeDropViewport = new Vector2(0.875f, 0.840f);
 
     [Header("Idle Crowd Management")]
     [Tooltip("Seconds without a WebSocket command before an active avatar returns to the idle pool.")]
@@ -97,6 +112,7 @@ public class GameManager : MonoBehaviour
     private readonly Dictionary<string, Avatar> _avatarDictionary = new Dictionary<string, Avatar>(StringComparer.OrdinalIgnoreCase);
     private readonly List<Avatar> _skiQueue = new List<Avatar>();
     private readonly HashSet<Avatar> _readyForSkiLift = new HashSet<Avatar>();
+    private readonly List<GameObject> _activeCableCars = new List<GameObject>();
     private readonly List<List<Avatar>> _idleOutsideGroups = new List<List<Avatar>>();
     private readonly List<Avatar> _idleCrowd = new List<Avatar>();
     private readonly HashSet<Avatar> _activeCommandAvatars = new HashSet<Avatar>();
@@ -365,6 +381,7 @@ public class GameManager : MonoBehaviour
         _avatarDictionary.Clear();
         _skiQueue.Clear();
         _readyForSkiLift.Clear();
+        CleanupCableCars();
         ClearCrowdGroups();
 
         for (int i = activeAvatars.Count - 1; i > 0; i--)
@@ -396,6 +413,7 @@ public class GameManager : MonoBehaviour
         _knownFileWriteTicks.Clear();
         _skiQueue.Clear();
         _readyForSkiLift.Clear();
+        CleanupCableCars();
         ClearCrowdGroups();
 
         OnAvatarsChanged?.Invoke();
@@ -962,10 +980,176 @@ public class GameManager : MonoBehaviour
                 Avatar rider = batch[i];
                 _skiQueue.Remove(rider);
                 _readyForSkiLift.Remove(rider);
-                rider.ApproveSkiLiftBoarding(i * Mathf.Max(0f, skiLiftBatchStagger));
             }
 
-            Debug.Log($"Ski Lift departed with {batch.Count} avatar(s). Remaining in queue: {_skiQueue.Count}");
+            StartCoroutine(RunCableCarBatchRoutine(batch));
+            Debug.Log($"Cable car departed with {batch.Count} avatar(s). Remaining in queue: {_skiQueue.Count}");
+        }
+    }
+
+    private void CleanupCableCars()
+    {
+        for (int i = 0; i < _activeCableCars.Count; i++)
+        {
+            if (_activeCableCars[i] != null)
+            {
+                Destroy(_activeCableCars[i]);
+            }
+        }
+        _activeCableCars.Clear();
+    }
+
+    private Vector3 GetCableDepthPoint(float viewportX, float viewportY, float worldZ, Vector3 fallback)
+    {
+        if (TryGetWorldPointAtViewportDepth(viewportX, viewportY, worldZ, out Vector3 worldPoint))
+        {
+            return worldPoint;
+        }
+        return fallback;
+    }
+
+    private IEnumerator RunCableCarBatchRoutine(List<Avatar> batch)
+    {
+        if (batch == null || batch.Count == 0)
+            yield break;
+
+        for (int i = 0; i < batch.Count; i++)
+        {
+            if (batch[i] != null && batch[i].gameObject.activeInHierarchy)
+            {
+                batch[i].EnterCableCarCabin();
+            }
+        }
+
+        // Interpolate linearly in viewport space so the cabin tip rides dead-on the straight cable line
+        // despite camera perspective and pitch.
+        Vector2[] vpNodes = new Vector2[]
+        {
+            cableStartViewport,
+            cableMidPoleViewport,
+            cableTopPoleViewport
+        };
+        float[] zNodes = new float[] { 8.5f, 11.0f, 14.0f };
+
+        float[] cumVpLengths = new float[vpNodes.Length];
+        float totalVpLength = 0f;
+        for (int i = 1; i < vpNodes.Length; i++)
+        {
+            totalVpLength += Vector2.Distance(vpNodes[i - 1], vpNodes[i]);
+            cumVpLengths[i] = totalVpLength;
+        }
+        totalVpLength = Mathf.Max(0.0001f, totalVpLength);
+
+        Vector3 startWorldPos = GetCableDepthPoint(vpNodes[0].x, vpNodes[0].y, zNodes[0], new Vector3(-12.5f, 1.4f, 8.5f));
+        Vector3 topWorldPos = GetCableDepthPoint(vpNodes[2].x, vpNodes[2].y, zNodes[2], new Vector3(14.0f, 9.5f, 14.0f));
+        Vector3 dropSpot = GetCableDepthPoint(cableSlopeDropViewport.x, cableSlopeDropViewport.y, zNodes[2], new Vector3(13.5f, 9.0f, 14.0f));
+
+        GameObject cabin = AvatarPropsHelper.CreateCableCarCabin(startWorldPos, cableCarScale, out float cabinFloorOffsetY);
+        _activeCableCars.Add(cabin);
+
+        // Arrange riders neatly on the floor inside the translucent cabin container.
+        Vector3[] riderOffsets = new Vector3[batch.Count];
+        int firstRowCount = Mathf.Min(5, batch.Count);
+        int secondRowCount = Mathf.Max(0, batch.Count - 5);
+        for (int i = 0; i < batch.Count; i++)
+        {
+            int row = i / 5;
+            int col = i % 5;
+            int rowCount = row == 0 ? firstRowCount : secondRowCount;
+            float xFrac = rowCount > 1 ? ((col / (float)(rowCount - 1)) - 0.5f) : 0f;
+            float zOff = (batch.Count > 5 ? (row == 0 ? -0.20f : 0.20f) : 0f) * cableCarScale;
+            riderOffsets[i] = new Vector3(xFrac * 1.65f * cableCarScale, cabinFloorOffsetY, zOff);
+        }
+
+        float rideDuration = Mathf.Max(1f, cableCarRideDuration);
+        float elapsed = 0f;
+
+        while (elapsed < rideDuration && cabin != null)
+        {
+            float t = elapsed / rideDuration;
+            float distAlong = t * totalVpLength;
+
+            int segIndex = 0;
+            while (segIndex < vpNodes.Length - 2 && cumVpLengths[segIndex + 1] < distAlong)
+            {
+                segIndex++;
+            }
+
+            float segStart = cumVpLengths[segIndex];
+            float segEnd = cumVpLengths[segIndex + 1];
+            float segLen = Mathf.Max(0.0001f, segEnd - segStart);
+            float segT = Mathf.Clamp01((distAlong - segStart) / segLen);
+
+            Vector2 vp = Vector2.Lerp(vpNodes[segIndex], vpNodes[segIndex + 1], segT);
+            float worldZ = Mathf.Lerp(zNodes[segIndex], zNodes[segIndex + 1], segT);
+            Vector3 cabinPos = GetCableDepthPoint(vp.x, vp.y, worldZ, Vector3.Lerp(startWorldPos, topWorldPos, t));
+            Quaternion swayRot = Quaternion.Euler(cableCarFrontTilt, 0f, Mathf.Sin(elapsed * 2.1f) * 2.5f);
+
+            cabin.transform.position = cabinPos;
+            cabin.transform.rotation = swayRot;
+
+            for (int i = 0; i < batch.Count; i++)
+            {
+                Avatar rider = batch[i];
+                if (rider != null && rider.gameObject.activeInHierarchy && rider.IsWaitingInCableCar)
+                {
+                    rider.SetCableCarPose(cabinPos + swayRot * riderOffsets[i], swayRot);
+                }
+            }
+
+            elapsed += Time.deltaTime;
+            yield return null;
+        }
+
+        if (cabin != null)
+        {
+            Quaternion arrivalRot = Quaternion.Euler(cableCarFrontTilt, 0f, 0f);
+            cabin.transform.position = topWorldPos;
+            cabin.transform.rotation = arrivalRot;
+
+            for (int i = 0; i < batch.Count; i++)
+            {
+                Avatar rider = batch[i];
+                if (rider != null && rider.gameObject.activeInHierarchy && rider.IsWaitingInCableCar)
+                {
+                    rider.SetCableCarPose(topWorldPos + arrivalRot * riderOffsets[i], arrivalRot);
+                }
+            }
+        }
+
+        // Brief arrival pause at the top platform, then drop off all riders together onto the top of the ski slope.
+        yield return new WaitForSeconds(0.25f);
+
+        float dropStagger = Mathf.Max(0f, skiLiftBatchStagger);
+        for (int i = 0; i < batch.Count; i++)
+        {
+            Avatar rider = batch[i];
+            if (rider == null || !rider.gameObject.activeInHierarchy || !rider.IsWaitingInCableCar)
+                continue;
+
+            Vector3 spreadOffset = new Vector3(
+                UnityEngine.Random.Range(-0.45f, 0.45f),
+                0f,
+                UnityEngine.Random.Range(-0.15f, 0.15f));
+            rider.DropOffAtSkiSlope(dropSpot + spreadOffset, i * dropStagger);
+        }
+
+        yield return new WaitForSeconds(0.45f);
+
+        float shrinkElapsed = 0f;
+        const float shrinkDuration = 0.25f;
+        while (shrinkElapsed < shrinkDuration && cabin != null)
+        {
+            float s = Mathf.Cos((shrinkElapsed / shrinkDuration) * Mathf.PI * 0.5f);
+            cabin.transform.localScale = Vector3.one * Mathf.Max(0f, s);
+            shrinkElapsed += Time.deltaTime;
+            yield return null;
+        }
+
+        if (cabin != null)
+        {
+            _activeCableCars.Remove(cabin);
+            Destroy(cabin);
         }
     }
 }

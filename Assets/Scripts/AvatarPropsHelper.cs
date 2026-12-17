@@ -12,6 +12,11 @@ public static class AvatarPropsHelper
     private static Material _poleShaftMat;
     private static Material _poleAccentMat;
     private static Material _zzzMat;
+    private static Material _cabinBodyMat;
+    private static Material _cabinTrimMat;
+    private static Material _cabinGlassMat;
+    private static Material _cabinLowerWallGlassMat;
+    private static Material _cabinMetalMat;
     private static readonly Material[] _noteMaterials = new Material[4];
 
     private static Material GetMat(ref Material cached, Color color)
@@ -27,6 +32,35 @@ public static class AvatarPropsHelper
 
         cached = new Material(shader);
         cached.color = color;
+        return cached;
+    }
+
+    private static Material GetTranslucentMat(ref Material cached, Color color, int renderQueue = 3100)
+    {
+        if (cached != null)
+            return cached;
+
+        Shader shader = Shader.Find("Sprites/Default");
+        if (shader == null)
+        {
+            shader = Shader.Find("Standard");
+        }
+
+        cached = new Material(shader);
+        cached.color = color;
+        cached.renderQueue = renderQueue;
+
+        if (shader != null && shader.name == "Standard")
+        {
+            cached.SetFloat("_Mode", 3f);
+            cached.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            cached.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            cached.SetInt("_ZWrite", 0);
+            cached.DisableKeyword("_ALPHATEST_ON");
+            cached.EnableKeyword("_ALPHABLEND_ON");
+            cached.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+        }
+
         return cached;
     }
 
@@ -431,5 +465,91 @@ public static class AvatarPropsHelper
             onDestroyed?.Invoke(zObj);
             UnityEngine.Object.Destroy(zObj);
         }
+    }
+
+    /// <summary>
+    /// Creates an alpine cable car cabin as a translucent container whose very top tip sits at
+    /// local Y = 0 so it rides directly against the overhead cable line while avatars remain visible inside.
+    /// </summary>
+    public static GameObject CreateCableCarCabin(Vector3 cablePosition, float scale, out float cabinFloorOffsetY)
+    {
+        Material bodyMat = GetMat(ref _cabinBodyMat, new Color(0.78f, 0.14f, 0.16f));
+        Material trimMat = GetMat(ref _cabinTrimMat, new Color(0.96f, 0.92f, 0.80f));
+        Material glassMat = GetTranslucentMat(ref _cabinGlassMat, new Color(0.72f, 0.90f, 1.0f, 0.22f), 3100);
+        Material lowerWallMat = GetTranslucentMat(ref _cabinLowerWallGlassMat, new Color(0.86f, 0.20f, 0.22f, 0.36f), 3090);
+        Material metalMat = GetMat(ref _cabinMetalMat, new Color(0.16f, 0.18f, 0.22f));
+
+        float s = Mathf.Max(0.25f, scale);
+
+        GameObject root = new GameObject("CableCarCabin");
+        root.transform.position = cablePosition;
+
+        // Top tip/clamp sits flush below local Y = 0 so the very top rides directly against the cable line.
+        float clampDiameter = 0.11f * s;
+        CreatePart(PrimitiveType.Cylinder, "CableClampTip", root.transform,
+            new Vector3(0f, -clampDiameter * 0.5f, 0f), Quaternion.Euler(0f, 0f, 90f),
+            new Vector3(clampDiameter, 0.18f * s, clampDiameter), metalMat);
+        CreatePart(PrimitiveType.Cube, "HangerStem", root.transform,
+            new Vector3(0f, -0.30f * s, 0f), Quaternion.identity,
+            new Vector3(0.07f * s, 0.52f * s, 0.07f * s), metalMat);
+        CreatePart(PrimitiveType.Cube, "HangerMount", root.transform,
+            new Vector3(0f, -0.55f * s, 0f), Quaternion.identity,
+            new Vector3(0.56f * s, 0.07f * s, 0.14f * s), metalMat);
+
+        // Cabin shell hanging beneath the hanger with generous translucent interior for avatars.
+        float w = 2.35f * s;
+        float h = 1.32f * s;
+        float d = 1.15f * s;
+        float roofY = -0.60f * s;
+        float floorY = roofY - h;
+        float cabinCenterY = (roofY + floorY) * 0.5f;
+        float wallThickness = 0.04f * s;
+        float pillarSize = 0.09f * s;
+
+        // Slim roof and floor tray so the cabin interior stays clearly open from above/front.
+        CreatePart(PrimitiveType.Cube, "CabinRoof", root.transform,
+            new Vector3(0f, roofY, 0f), Quaternion.identity,
+            new Vector3(w * 1.02f, 0.055f * s, d * 0.96f), metalMat);
+        CreatePart(PrimitiveType.Cube, "CabinRoofTrim", root.transform,
+            new Vector3(0f, roofY - 0.04f * s, 0f), Quaternion.identity,
+            new Vector3(w, 0.045f * s, d * 0.96f), bodyMat);
+        CreatePart(PrimitiveType.Cube, "CabinFloor", root.transform,
+            new Vector3(0f, floorY, 0f), Quaternion.identity,
+            new Vector3(w * 1.04f, 0.09f * s, d * 1.04f), metalMat);
+
+        // Four thin corner pillars framing the translucent container.
+        float px = w * 0.5f - pillarSize * 0.5f;
+        float pz = d * 0.5f - pillarSize * 0.5f;
+        CreatePart(PrimitiveType.Cube, "PillarFL", root.transform, new Vector3(-px, cabinCenterY, -pz), Quaternion.identity, new Vector3(pillarSize, h, pillarSize), bodyMat);
+        CreatePart(PrimitiveType.Cube, "PillarFR", root.transform, new Vector3(px, cabinCenterY, -pz), Quaternion.identity, new Vector3(pillarSize, h, pillarSize), bodyMat);
+        CreatePart(PrimitiveType.Cube, "PillarBL", root.transform, new Vector3(-px, cabinCenterY, pz), Quaternion.identity, new Vector3(pillarSize, h, pillarSize), bodyMat);
+        CreatePart(PrimitiveType.Cube, "PillarBR", root.transform, new Vector3(px, cabinCenterY, pz), Quaternion.identity, new Vector3(pillarSize, h, pillarSize), bodyMat);
+
+        // Crisp cream belt rail along the front & back lower edge.
+        CreatePart(PrimitiveType.Cube, "BeltRailFront", root.transform,
+            new Vector3(0f, floorY + h * 0.30f, -d * 0.5f), Quaternion.identity,
+            new Vector3(w, 0.06f * s, 0.05f * s), trimMat);
+        CreatePart(PrimitiveType.Cube, "BeltRailBack", root.transform,
+            new Vector3(0f, floorY + h * 0.30f, d * 0.5f), Quaternion.identity,
+            new Vector3(w, 0.06f * s, 0.05f * s), trimMat);
+
+        // Translucent upper glass panes & translucent red lower container panels so avatars inside remain clearly visible.
+        float upperH = h * 0.66f;
+        float lowerH = h * 0.30f;
+        float upperY = floorY + h * 0.30f + upperH * 0.5f;
+        float lowerY = floorY + lowerH * 0.5f + 0.02f * s;
+
+        CreatePart(PrimitiveType.Cube, "GlassFront", root.transform, new Vector3(0f, upperY, -d * 0.5f), Quaternion.identity, new Vector3(w - pillarSize, upperH, wallThickness), glassMat);
+        CreatePart(PrimitiveType.Cube, "GlassBack", root.transform, new Vector3(0f, upperY, d * 0.5f), Quaternion.identity, new Vector3(w - pillarSize, upperH, wallThickness), glassMat);
+        CreatePart(PrimitiveType.Cube, "GlassLeft", root.transform, new Vector3(-w * 0.5f, upperY, 0f), Quaternion.identity, new Vector3(wallThickness, upperH, d - pillarSize), glassMat);
+        CreatePart(PrimitiveType.Cube, "GlassRight", root.transform, new Vector3(w * 0.5f, upperY, 0f), Quaternion.identity, new Vector3(wallThickness, upperH, d - pillarSize), glassMat);
+
+        CreatePart(PrimitiveType.Cube, "LowerWallFront", root.transform, new Vector3(0f, lowerY, -d * 0.5f), Quaternion.identity, new Vector3(w - pillarSize, lowerH, wallThickness), lowerWallMat);
+        CreatePart(PrimitiveType.Cube, "LowerWallBack", root.transform, new Vector3(0f, lowerY, d * 0.5f), Quaternion.identity, new Vector3(w - pillarSize, lowerH, wallThickness), lowerWallMat);
+        CreatePart(PrimitiveType.Cube, "LowerWallLeft", root.transform, new Vector3(-w * 0.5f, lowerY, 0f), Quaternion.identity, new Vector3(wallThickness, lowerH, d - pillarSize), lowerWallMat);
+        CreatePart(PrimitiveType.Cube, "LowerWallRight", root.transform, new Vector3(w * 0.5f, lowerY, 0f), Quaternion.identity, new Vector3(wallThickness, lowerH, d - pillarSize), lowerWallMat);
+
+        cabinFloorOffsetY = floorY + 0.05f * s;
+        return root;
     }
 }

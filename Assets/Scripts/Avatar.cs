@@ -196,7 +196,10 @@ public class Avatar : MonoBehaviour
     private bool isSkiingActive;
     private bool isReturningForSwap;
     private bool skiLiftBoarded;
+    private bool inCableCarCabin;
     private float skiLiftLaunchDelay;
+
+    public bool IsWaitingInCableCar => isSkiingActive && inCableCarCabin;
     private float danceBlendWeight;
     private readonly System.Collections.Generic.List<DanceJoint> danceJoints = new System.Collections.Generic.List<DanceJoint>();
 
@@ -704,6 +707,7 @@ public class Avatar : MonoBehaviour
         isSkiingActive = false;
         isReturningForSwap = false;
         skiLiftBoarded = false;
+        inCableCarCabin = false;
         skiLiftLaunchDelay = 0f;
         danceBlendWeight = 0f;
         ResetDanceJoints();
@@ -735,9 +739,16 @@ public class Avatar : MonoBehaviour
             {
                 agent.enabled = true;
             }
-            if (!agent.isOnNavMesh && NavMesh.SamplePosition(new Vector3(transform.position.x, originalY, transform.position.z), out NavMeshHit navHit, 10f, NavMesh.AllAreas))
+            if (!agent.isOnNavMesh)
             {
-                agent.Warp(navHit.position);
+                if (NavMesh.SamplePosition(new Vector3(transform.position.x, originalY, transform.position.z), out NavMeshHit navHit, 25f, NavMesh.AllAreas))
+                {
+                    agent.Warp(navHit.position);
+                }
+                else if (GameManager.Instance != null && GameManager.Instance.TryGetRandomWalkablePoint(originalY, out Vector3 fallbackWalkPos))
+                {
+                    agent.Warp(fallbackWalkPos);
+                }
             }
             agent.speed = defaultAgentSpeed;
             if (agent.isOnNavMesh)
@@ -1235,10 +1246,36 @@ public class Avatar : MonoBehaviour
         skiLiftBoarded = true;
     }
 
+    public void EnterCableCarCabin()
+    {
+        inCableCarCabin = true;
+        if (agent != null && agent.enabled)
+        {
+            agent.enabled = false;
+        }
+        PlayAnimation("Idle");
+    }
+
+    public void SetCableCarPose(Vector3 worldPos, Quaternion cabinTilt)
+    {
+        transform.position = worldPos;
+        transform.localRotation = cabinTilt * baseRotation;
+    }
+
+    public void DropOffAtSkiSlope(Vector3 slopeDropPos, float launchDelay)
+    {
+        inCableCarCabin = false;
+        transform.position = slopeDropPos;
+        transform.localRotation = baseRotation;
+        skiLiftLaunchDelay = launchDelay;
+        skiLiftBoarded = true;
+    }
+
     private IEnumerator SkiSlopeRoutine()
     {
         isSkiingActive = true;
         skiLiftBoarded = false;
+        inCableCarCabin = false;
         skiLiftLaunchDelay = 0f;
 
         GameManager gm = GameManager.Instance;
@@ -1259,7 +1296,7 @@ public class Avatar : MonoBehaviour
             yield return walkToHouse.Current;
         }
 
-        // Never lift an avatar off the floor if it did not actually reach the ski rental house.
+        // Never board the cable car if the avatar did not actually reach the ski rental house.
         if (!HasReachedSkiHouse(houseGatherSpot, 1.0f))
         {
             if (gm != null)
@@ -1286,14 +1323,14 @@ public class Avatar : MonoBehaviour
         transform.localRotation = baseRotation;
         PlayAnimation("Idle");
 
-        // 2. Wait inside the house until the ski lift dispatches a batch (every 8s, up to 10 people).
+        // 2. Wait in the house until GameManager dispatches the shared cable car cabin and drops everyone off at the slope top.
         if (gm != null)
         {
             gm.MarkReadyForSkiLift(this);
 
             while (!skiLiftBoarded && enabled && gameObject.activeInHierarchy)
             {
-                yield return new WaitForSeconds(0.15f);
+                yield return new WaitForSeconds(0.1f);
             }
 
             if (skiLiftLaunchDelay > 0.001f)
@@ -1303,27 +1340,24 @@ public class Avatar : MonoBehaviour
         }
         else
         {
-            yield return new WaitForSeconds(0.25f);
+            // Fallback single-avatar path when running without GameManager.
+            Vector3[] liftPath = new Vector3[]
+            {
+                houseStartPos,
+                GetDepthWaypoint(0.20f, 0.445f + skiLiftCableHangOffsetY, 8.5f, new Vector3(-10f, originalY + 2.2f, 8.5f)),
+                GetDepthWaypoint(0.388f, 0.62f + skiLiftCableHangOffsetY, 11.0f, new Vector3(-4f, originalY + 5.0f, 11.0f)),
+                GetDepthWaypoint(0.883f, 0.94f + skiLiftCableHangOffsetY, 14.0f, new Vector3(14f, originalY + 9.5f, 14.0f)),
+                GetDepthWaypoint(0.875f, 0.84f, 14.0f, new Vector3(13.5f, originalY + 9.0f, 14.0f))
+            };
+
+            IEnumerator rideLift = FollowPolylineRoutine(liftPath, Mathf.Max(1f, skiLiftDuration), 0f, 0f);
+            while (rideLift.MoveNext())
+            {
+                yield return rideLift.Current;
+            }
         }
 
-        // 3. Ride the ski lift (10s) hanging below the grey cables from the rental house -> middle pole -> top slope pole.
-        PlayAnimation("Idle");
-        Vector3[] liftPath = new Vector3[]
-        {
-            houseStartPos,
-            GetDepthWaypoint(0.20f, 0.445f + skiLiftCableHangOffsetY, 8.5f, new Vector3(-10f, originalY + 2.2f, 8.5f)),
-            GetDepthWaypoint(0.388f, 0.62f + skiLiftCableHangOffsetY, 11.0f, new Vector3(-4f, originalY + 5.0f, 11.0f)),
-            GetDepthWaypoint(0.883f, 0.94f + skiLiftCableHangOffsetY, 14.0f, new Vector3(14f, originalY + 9.5f, 14.0f)),
-            GetDepthWaypoint(0.875f, 0.84f, 14.0f, new Vector3(13.5f, originalY + 9.0f, 14.0f))
-        };
-
-        IEnumerator rideLift = FollowPolylineRoutine(liftPath, Mathf.Max(1f, skiLiftDuration), 0f, 0f);
-        while (rideLift.MoveNext())
-        {
-            yield return rideLift.Current;
-        }
-
-        yield return new WaitForSeconds(0.25f);
+        yield return new WaitForSeconds(0.2f);
 
         // Equip skiing sunglasses and ski poles before skiing down the slope.
         EquipSkiGear();
