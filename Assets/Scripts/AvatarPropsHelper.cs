@@ -11,6 +11,7 @@ public static class AvatarPropsHelper
     private static Material _visorMat;
     private static Material _poleShaftMat;
     private static Material _poleAccentMat;
+    private static Material _zzzMat;
     private static readonly Material[] _noteMaterials = new Material[4];
 
     private static Material GetMat(ref Material cached, Color color)
@@ -339,6 +340,96 @@ public static class AvatarPropsHelper
         {
             onDestroyed?.Invoke(note);
             UnityEngine.Object.Destroy(note);
+        }
+    }
+
+    public static GameObject CreateSleepZ(Vector3 position, Vector3 planeNormal, Vector3 avatarUp)
+    {
+        Material zMat = GetMat(ref _zzzMat, new Color(0.82f, 0.93f, 1.0f));
+
+        GameObject root = new GameObject("SleepZ");
+        root.transform.position = position;
+        root.transform.rotation = Quaternion.LookRotation(planeNormal.normalized, avatarUp.normalized);
+
+        const float w = 0.11f;
+        const float h = 0.13f;
+        const float t = 0.028f;
+        const float d = 0.035f;
+
+        // Top bar, diagonal stroke, bottom bar forming a clean 'Z'
+        CreatePart(
+            PrimitiveType.Cube,
+            "ZTop",
+            root.transform,
+            new Vector3(0f, h * 0.5f, 0f),
+            Quaternion.identity,
+            new Vector3(w, t, d),
+            zMat);
+
+        CreatePart(
+            PrimitiveType.Cube,
+            "ZDiag",
+            root.transform,
+            Vector3.zero,
+            Quaternion.Euler(0f, 0f, 48f),
+            new Vector3(t, Mathf.Sqrt(w * w + h * h) * 0.95f, d),
+            zMat);
+
+        CreatePart(
+            PrimitiveType.Cube,
+            "ZBot",
+            root.transform,
+            new Vector3(0f, -h * 0.5f, 0f),
+            Quaternion.identity,
+            new Vector3(w, t, d),
+            zMat);
+
+        return root;
+    }
+
+    public static IEnumerator FloatSleepZRoutine(
+        Vector3 startPos,
+        Vector3 planeNormal,
+        Vector3 avatarUp,
+        Vector3 avatarRight,
+        float scaleMultiplier,
+        Action<GameObject> onCreated,
+        Action<GameObject> onDestroyed)
+    {
+        GameObject zObj = CreateSleepZ(startPos, planeNormal, avatarUp);
+        onCreated?.Invoke(zObj);
+
+        float duration = 1.35f;
+        float elapsed = 0f;
+        float riseDistance = UnityEngine.Random.Range(0.65f, 0.95f);
+        float driftRight = UnityEngine.Random.Range(0.14f, 0.28f);
+        float swayPhase = UnityEngine.Random.Range(0f, Mathf.PI * 2f);
+
+        Quaternion baseRot = zObj.transform.rotation;
+
+        while (elapsed < duration && zObj != null)
+        {
+            float t = elapsed / duration;
+            float easeOut = 1f - Mathf.Pow(1f - t, 2f);
+
+            Vector3 rise = avatarUp * (easeOut * riseDistance);
+            Vector3 drift = avatarRight * (easeOut * driftRight + Mathf.Sin(t * Mathf.PI * 2f + swayPhase) * 0.05f);
+            zObj.transform.position = startPos + rise + drift;
+            zObj.transform.rotation = baseRot * Quaternion.Euler(0f, 0f, Mathf.Sin(t * Mathf.PI * 1.5f + swayPhase) * 8f);
+
+            float sizeCurve = t < 0.2f
+                ? Mathf.Lerp(0.25f, 0.95f, t / 0.2f)
+                : (t < 0.75f ? Mathf.Lerp(0.95f, 1.15f, (t - 0.2f) / 0.55f) : Mathf.Lerp(1.15f, 0f, (t - 0.75f) / 0.25f));
+            zObj.transform.localScale = Vector3.one * (scaleMultiplier * sizeCurve);
+
+            elapsed += Time.deltaTime;
+            yield return null;
+        }
+
+        if (zObj != null)
+        {
+            onDestroyed?.Invoke(zObj);
+            UnityEngine.Object.Destroy(zObj);
         }
     }
 }

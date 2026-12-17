@@ -47,7 +47,7 @@ public class GameManager : MonoBehaviour
 
     [Header("Reference Overlay")]
     public GameObject referenceBackground;
-    public bool showReferenceBackground = true;
+    public bool showReferenceBackground = false;
 
     [NonSerialized]
     public List<Avatar> avatars = new List<Avatar>();
@@ -78,8 +78,8 @@ public class GameManager : MonoBehaviour
     public float skiLiftBatchInterval = 8f;
     [Tooltip("Small delay in seconds between avatars inside the same batch so they space out along the cable.")]
     public float skiLiftBatchStagger = 0.25f;
-    [Tooltip("Viewport coordinate (x, y) at the front of the ski rental house queue.")]
-    public Vector2 skiQueueHeadViewport = new Vector2(0.17f, 0.185f);
+    [Tooltip("Exact viewport coordinate (x, y) inside the ski rental house where skiers gather before boarding the lift.")]
+    public Vector2 skiQueueHeadViewport = new Vector2(0.125f, 0.195f);
 
     [Header("Idle Crowd Management")]
     [Tooltip("Seconds without a WebSocket command before an active avatar returns to the idle pool.")]
@@ -115,10 +115,8 @@ public class GameManager : MonoBehaviour
 
         EnsureIdleGroupContainers();
 
-        folderPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
-            folderName
-        );
+        folderPath = ResolveAvatarFolderPath();
+        Debug.Log("Watching avatar folder: " + folderPath);
 
         if (referenceBackground != null)
         {
@@ -446,8 +444,54 @@ public class GameManager : MonoBehaviour
         }
     }
 
+    private string ResolveAvatarFolderPath()
+    {
+        List<string> candidates = new List<string>();
+
+        string specialDesktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+        if (!string.IsNullOrEmpty(specialDesktop))
+        {
+            candidates.Add(Path.Combine(specialDesktop, folderName));
+        }
+
+        string desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        if (!string.IsNullOrEmpty(desktopDir))
+        {
+            candidates.Add(Path.Combine(desktopDir, folderName));
+        }
+
+        string oneDriveRoot = Environment.GetEnvironmentVariable("OneDrive");
+        if (!string.IsNullOrEmpty(oneDriveRoot))
+        {
+            candidates.Add(Path.Combine(oneDriveRoot, "Desktop", folderName));
+        }
+
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrEmpty(userProfile))
+        {
+            candidates.Add(Path.Combine(userProfile, "OneDrive", "Desktop", folderName));
+            // Non-OneDrive local Desktop fallback
+            candidates.Add(Path.Combine(userProfile, "Desktop", folderName));
+        }
+
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            if (Directory.Exists(candidates[i]))
+            {
+                return candidates[i];
+            }
+        }
+
+        return candidates.Count > 0 ? candidates[0] : folderName;
+    }
+
     string[] GetFiles()
     {
+        if (string.IsNullOrEmpty(folderPath) || !Directory.Exists(folderPath))
+        {
+            folderPath = ResolveAvatarFolderPath();
+        }
+
         if (string.IsNullOrEmpty(folderPath) || !Directory.Exists(folderPath))
             return null;
 
@@ -747,36 +791,81 @@ public class GameManager : MonoBehaviour
             if (swapCount <= 0)
                 continue;
 
+            // Snapshot the outgoing avatars; they stay IdleOutside until they physically arrive
+            // at the ski rental house and swap one-for-one with a sleeping idleCrowd avatar.
             List<Avatar> outgoing = new List<Avatar>(swapCount);
-            for (int i = 0; i < swapCount; i++)
+            for (int i = 0; i < group.Count && outgoing.Count < swapCount; i++)
             {
-                outgoing.Add(group[0]);
-                group.RemoveAt(0);
-            }
-
-            List<Avatar> incoming = new List<Avatar>(swapCount);
-            for (int i = 0; i < swapCount; i++)
-            {
-                incoming.Add(_idleCrowd[0]);
-                _idleCrowd.RemoveAt(0);
+                Avatar candidate = group[i];
+                if (candidate != null && candidate.crowdState == AvatarCrowdState.IdleOutside)
+                {
+                    outgoing.Add(candidate);
+                }
             }
 
             for (int i = 0; i < outgoing.Count; i++)
             {
                 Avatar avatar = outgoing[i];
-                _idleCrowd.Add(avatar);
-                avatar.EnterIdleCrowd(GetIdleCrowdHideWorldPoint(avatar.originalY), snapImmediately: false);
+                avatar.BeginReturnToHouseForSwap(groupIdx, GetIdleCrowdHideWorldPoint(avatar.originalY));
             }
 
-            for (int i = 0; i < incoming.Count; i++)
+            if (outgoing.Count > 0)
             {
-                Avatar avatar = incoming[i];
-                group.Add(avatar);
-                Vector3? walkOutPoint = TryGetRandomWalkablePoint(avatar.originalY, out Vector3 pt) ? pt : (Vector3?)null;
-                avatar.EnterIdleOutside(groupIdx, walkOutPoint);
+                Debug.Log($"Dispatched {outgoing.Count} avatars from idleOutside group {groupIdx} to walk to the ski rental house and swap with idleCrowd.");
             }
+        }
+    }
 
-            Debug.Log($"Swapped idleOutside group {groupIdx} ({swapCount} avatars) with idleCrowd (remaining in idleCrowd: {_idleCrowd.Count}).");
+    public void CompleteIdleSwapAtHouse(Avatar outgoingAvatar, int swapGroupIndex, Vector3 exactHidePoint)
+    {
+        if (outgoingAvatar == null || !outgoingAvatar.gameObject.activeInHierarchy)
+            return;
+
+        if (outgoingAvatar.crowdState == AvatarCrowdState.Active)
+            return;
+
+        EnsureIdleGroupContainers();
+        _idleCrowd.RemoveAll(a => a == null || !a.gameObject.activeInHierarchy);
+
+        Avatar incomingAvatar = null;
+        for (int i = 0; i < _idleCrowd.Count; i++)
+        {
+            Avatar candidate = _idleCrowd[i];
+            if (candidate != null && candidate != outgoingAvatar && candidate.gameObject.activeInHierarchy)
+            {
+                incomingAvatar = candidate;
+                break;
+            }
+        }
+
+        if (incomingAvatar != null)
+        {
+            RemoveFromIdleGroups(incomingAvatar);
+            RemoveFromIdleGroups(outgoingAvatar);
+
+            _idleCrowd.Add(outgoingAvatar);
+            outgoingAvatar.EnterIdleCrowd(exactHidePoint, snapImmediately: true);
+
+            int targetGroup = (swapGroupIndex >= 0 && swapGroupIndex < _idleOutsideGroups.Count)
+                ? swapGroupIndex
+                : Mathf.Max(0, FindSmallestOpenIdleOutsideGroup());
+
+            _idleOutsideGroups[targetGroup].Add(incomingAvatar);
+            Vector3? walkOutPoint = TryGetRandomWalkablePoint(incomingAvatar.originalY, out Vector3 pt) ? pt : (Vector3?)null;
+            incomingAvatar.EnterIdleOutside(targetGroup, walkOutPoint);
+        }
+        else
+        {
+            // No idleCrowd avatar left to trade with; keep outside if this slot still belongs outside.
+            if (swapGroupIndex >= 0 && swapGroupIndex < _idleOutsideGroups.Count && _idleOutsideGroups[swapGroupIndex].Contains(outgoingAvatar))
+            {
+                Vector3? walkOutPoint = TryGetRandomWalkablePoint(outgoingAvatar.originalY, out Vector3 pt) ? pt : (Vector3?)null;
+                outgoingAvatar.EnterIdleOutside(swapGroupIndex, walkOutPoint);
+            }
+            else
+            {
+                AssignToIdlePool(outgoingAvatar, snapHiddenImmediately: true);
+            }
         }
     }
 
@@ -820,15 +909,21 @@ public class GameManager : MonoBehaviour
         return avatar != null ? _skiQueue.IndexOf(avatar) : -1;
     }
 
+    public Vector3 GetSkiHouseGatherWorldPoint(float planeY)
+    {
+        if (TryGetAreaPoint(skiQueueHeadViewport.x, skiQueueHeadViewport.y, planeY, out Vector3 worldPoint))
+        {
+            return worldPoint;
+        }
+
+        return new Vector3(-13.5f, planeY, 2.5f);
+    }
+
     public Vector2 GetSkiQueueSlotViewport(int queueIndex)
     {
-        int idx = Mathf.Max(0, queueIndex);
-        int row = idx / 5;
-        int col = idx % 5;
-
-        float vx = Mathf.Clamp(skiQueueHeadViewport.x - col * 0.018f, 0.06f, 0.21f);
-        float vy = Mathf.Clamp(skiQueueHeadViewport.y + (row % 3) * 0.016f, 0.16f, 0.22f);
-        return new Vector2(vx, vy);
+        // All skiers gather at the exact house coordinate so they can be cleanly hidden/cropped
+        // and only board the lift after physically reaching the house.
+        return skiQueueHeadViewport;
     }
 
     private IEnumerator SkiLiftBatchWatcher()
@@ -836,6 +931,9 @@ public class GameManager : MonoBehaviour
         while (true)
         {
             yield return new WaitForSeconds(Mathf.Max(1f, skiLiftBatchInterval));
+
+            _skiQueue.RemoveAll(a => a == null || !a.gameObject.activeInHierarchy);
+            _readyForSkiLift.RemoveWhere(a => a == null || !a.gameObject.activeInHierarchy);
 
             if (_skiQueue.Count == 0 || _readyForSkiLift.Count == 0)
                 continue;
@@ -849,7 +947,8 @@ public class GameManager : MonoBehaviour
                 if (candidate == null || !candidate.gameObject.activeInHierarchy)
                     continue;
 
-                if (_readyForSkiLift.Contains(candidate))
+                Vector3 housePoint = GetSkiHouseGatherWorldPoint(candidate.originalY);
+                if (_readyForSkiLift.Contains(candidate) && candidate.HasReachedSkiHouse(housePoint))
                 {
                     batch.Add(candidate);
                 }

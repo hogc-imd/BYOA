@@ -4,15 +4,36 @@ using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
-/// Procedural green square gift box with red horizontal and vertical center stripes
-/// and a sparkle burst effect when opened.
+/// Procedural wrapped square gift boxes in multiple color combinations with centered
+/// vertical and horizontal ribbon stripes and a sparkle burst effect when opened.
 /// </summary>
 public static class GiftHelper
 {
-    private static Material _greenMaterial;
-    private static Material _redMaterial;
-    private static Material _goldSparkleMaterial;
-    private static Material _whiteSparkleMaterial;
+    private readonly struct PresentStyle
+    {
+        public readonly Color32 boxColor;
+        public readonly Color32 stripeColor;
+
+        public PresentStyle(Color32 boxColor, Color32 stripeColor)
+        {
+            this.boxColor = boxColor;
+            this.stripeColor = stripeColor;
+        }
+    }
+
+    private static readonly PresentStyle[] PresentStyles =
+    {
+        // Green present with red stripes
+        new PresentStyle(new Color32(28, 143, 56, 255), new Color32(214, 31, 36, 255)),
+        // White present with red stripes
+        new PresentStyle(new Color32(244, 246, 250, 255), new Color32(214, 31, 36, 255)),
+        // Blue present with yellow stripes
+        new PresentStyle(new Color32(36, 108, 222, 255), new Color32(252, 212, 36, 255)),
+        // Red present with white stripes
+        new PresentStyle(new Color32(214, 31, 36, 255), new Color32(246, 248, 252, 255)),
+    };
+
+    private static readonly Dictionary<int, Material> _colorMaterials = new Dictionary<int, Material>();
 
     private struct SparkleParticle
     {
@@ -23,9 +44,10 @@ public static class GiftHelper
         public float delay;
     }
 
-    private static Material GetColorMaterial(ref Material cached, Color color)
+    private static Material GetColorMaterial(Color32 color)
     {
-        if (cached != null)
+        int key = (color.r << 24) | (color.g << 16) | (color.b << 8) | color.a;
+        if (_colorMaterials.TryGetValue(key, out Material cached) && cached != null)
             return cached;
 
         Shader shader = Shader.Find("Unlit/Color");
@@ -34,9 +56,10 @@ public static class GiftHelper
             shader = Shader.Find("Standard");
         }
 
-        cached = new Material(shader);
-        cached.color = color;
-        return cached;
+        var mat = new Material(shader);
+        mat.color = color;
+        _colorMaterials[key] = mat;
+        return mat;
     }
 
     private static GameObject CreateBoxPart(string name, Transform parent, Vector3 localPos, Vector3 localScale, Material mat)
@@ -64,8 +87,9 @@ public static class GiftHelper
 
     public static GameObject CreatePresentBox(Vector3 position, float size, out Transform lidTransform)
     {
-        Material greenMat = GetColorMaterial(ref _greenMaterial, new Color(0.11f, 0.56f, 0.22f));
-        Material redMat = GetColorMaterial(ref _redMaterial, new Color(0.84f, 0.12f, 0.14f));
+        PresentStyle style = PresentStyles[UnityEngine.Random.Range(0, PresentStyles.Length)];
+        Material boxMat = GetColorMaterial(style.boxColor);
+        Material stripeMat = GetColorMaterial(style.stripeColor);
 
         GameObject root = new GameObject("PresentBox");
         root.transform.position = position;
@@ -74,39 +98,39 @@ public static class GiftHelper
         float lidHeight = size * 0.22f;
         float stripeThickness = size * 0.20f;
 
-        // Green square box body
+        // Square box body
         CreateBoxPart(
             "BoxBody",
             root.transform,
             new Vector3(0f, bodyHeight * 0.5f, 0f),
             new Vector3(size, bodyHeight, size),
-            greenMat);
+            boxMat);
 
-        // Red vertical stripe centered on the box
+        // Vertical stripe centered on the box
         CreateBoxPart(
             "VerticalStripe",
             root.transform,
             new Vector3(0f, bodyHeight * 0.5f, 0f),
             new Vector3(stripeThickness, bodyHeight * 1.02f, size * 1.04f),
-            redMat);
+            stripeMat);
 
-        // Red horizontal stripe centered on the box
+        // Horizontal stripe centered on the box
         CreateBoxPart(
             "HorizontalStripe",
             root.transform,
             new Vector3(0f, bodyHeight * 0.5f, 0f),
             new Vector3(size * 1.04f, stripeThickness, size * 1.04f),
-            redMat);
+            stripeMat);
 
-        // Lid with matching green square + red cross stripes
+        // Lid with matching square cap + cross stripes
         GameObject lid = new GameObject("Lid");
         lid.transform.SetParent(root.transform, false);
         lid.transform.localPosition = new Vector3(0f, bodyHeight + lidHeight * 0.5f, 0f);
 
         float lidWidth = size * 1.06f;
-        CreateBoxPart("LidCap", lid.transform, Vector3.zero, new Vector3(lidWidth, lidHeight, lidWidth), greenMat);
-        CreateBoxPart("LidStripeX", lid.transform, Vector3.zero, new Vector3(stripeThickness, lidHeight * 1.05f, lidWidth * 1.03f), redMat);
-        CreateBoxPart("LidStripeZ", lid.transform, Vector3.zero, new Vector3(lidWidth * 1.03f, lidHeight * 1.05f, stripeThickness), redMat);
+        CreateBoxPart("LidCap", lid.transform, Vector3.zero, new Vector3(lidWidth, lidHeight, lidWidth), boxMat);
+        CreateBoxPart("LidStripeX", lid.transform, Vector3.zero, new Vector3(stripeThickness, lidHeight * 1.05f, lidWidth * 1.03f), stripeMat);
+        CreateBoxPart("LidStripeZ", lid.transform, Vector3.zero, new Vector3(lidWidth * 1.03f, lidHeight * 1.05f, stripeThickness), stripeMat);
 
         lidTransform = lid.transform;
         return root;
@@ -114,8 +138,8 @@ public static class GiftHelper
 
     private static List<SparkleParticle> SpawnSparkles(Transform parent, float boxSize, int count)
     {
-        Material goldMat = GetColorMaterial(ref _goldSparkleMaterial, new Color(1.0f, 0.88f, 0.25f));
-        Material whiteMat = GetColorMaterial(ref _whiteSparkleMaterial, new Color(1.0f, 0.98f, 0.85f));
+        Material goldMat = GetColorMaterial(new Color32(255, 224, 64, 255));
+        Material whiteMat = GetColorMaterial(new Color32(255, 250, 217, 255));
 
         var sparkles = new List<SparkleParticle>(count);
         Vector3 origin = new Vector3(0f, boxSize * 0.75f, 0f);
@@ -163,35 +187,68 @@ public static class GiftHelper
     public static IEnumerator OpenPresentRoutine(
         Vector3 position,
         float size,
+        float holdDuration = 2f,
+        float shakeDuration = 1f,
         Action<GameObject> onCreated = null)
     {
         GameObject box = CreatePresentBox(position, size, out Transform lid);
         onCreated?.Invoke(box);
 
-        // Pop-in scale animation
-        float appearElapsed = 0f;
-        const float appearDuration = 0.2f;
-        while (appearElapsed < appearDuration && box != null)
+        // 1. Pop in and hold the present steadily in front of the avatar (2s).
+        float holdTime = Mathf.Max(0.2f, holdDuration);
+        float appearDuration = Mathf.Min(0.18f, holdTime * 0.25f);
+        float holdElapsed = 0f;
+        while (holdElapsed < holdTime && box != null)
         {
-            float t = appearElapsed / appearDuration;
-            box.transform.localScale = Vector3.one * Mathf.Sin(t * Mathf.PI * 0.5f);
-            appearElapsed += Time.deltaTime;
+            float scale = (holdElapsed < appearDuration && appearDuration > 0.001f)
+                ? Mathf.Sin((holdElapsed / appearDuration) * Mathf.PI * 0.5f)
+                : 1f;
+            box.transform.localScale = Vector3.one * scale;
+
+            float gentleBob = Mathf.Sin(holdElapsed * 2.5f) * size * 0.035f;
+            box.transform.position = position + new Vector3(0f, gentleBob, 0f);
+            box.transform.localRotation = Quaternion.identity;
+
+            holdElapsed += Time.deltaTime;
+            yield return null;
+        }
+
+        // 2. Present shakes with building suspense before opening (1s).
+        float shakeTime = Mathf.Max(0.1f, shakeDuration);
+        float shakeElapsed = 0f;
+        while (shakeElapsed < shakeTime && box != null)
+        {
+            float t = Mathf.Clamp01(shakeElapsed / shakeTime);
+            float intensity = 0.35f + 0.65f * t;
+
+            float offsetX = Mathf.Sin(shakeElapsed * 52f) * size * 0.085f * intensity;
+            float offsetY = Mathf.Abs(Mathf.Sin(shakeElapsed * 38f)) * size * 0.06f * intensity;
+            float tiltZ = Mathf.Sin(shakeElapsed * 46f) * 14f * intensity;
+            float tiltY = Mathf.Cos(shakeElapsed * 34f) * 8f * intensity;
+
+            box.transform.position = position + new Vector3(offsetX, offsetY, 0f);
+            box.transform.localRotation = Quaternion.Euler(0f, tiltY, tiltZ);
+            box.transform.localScale = Vector3.one * (1f + t * 0.08f);
+
+            shakeElapsed += Time.deltaTime;
             yield return null;
         }
 
         if (box != null)
         {
+            box.transform.position = position;
+            box.transform.localRotation = Quaternion.identity;
             box.transform.localScale = Vector3.one;
         }
 
-        // Open the lid and emit sparkles
-        List<SparkleParticle> sparkles = box != null ? SpawnSparkles(box.transform, size, 14) : null;
+        // 3. Present lid pops open and sparkles fly out.
+        List<SparkleParticle> sparkles = box != null ? SpawnSparkles(box.transform, size, 18) : null;
         Vector3 lidStartPos = lid != null ? lid.localPosition : Vector3.zero;
         Vector3 sparkleOrigin = new Vector3(0f, size * 0.75f, 0f);
 
         float openElapsed = 0f;
-        const float openAndSparkleDuration = 0.95f;
-        const float lidOpenDuration = 0.4f;
+        const float openAndSparkleDuration = 1.05f;
+        const float lidOpenDuration = 0.35f;
 
         while (openElapsed < openAndSparkleDuration && box != null)
         {
@@ -199,9 +256,9 @@ public static class GiftHelper
             {
                 float lidT = Mathf.Clamp01(openElapsed / lidOpenDuration);
                 float eased = 1f - Mathf.Pow(1f - lidT, 3f);
-                lid.localPosition = lidStartPos + new Vector3(0f, eased * size * 0.65f, eased * size * 0.25f);
-                lid.localRotation = Quaternion.Euler(-38f * eased, 0f, 18f * eased);
-                box.transform.localScale = Vector3.one * (1f + Mathf.Sin(lidT * Mathf.PI) * 0.14f);
+                lid.localPosition = lidStartPos + new Vector3(0f, eased * size * 0.72f, eased * size * 0.25f);
+                lid.localRotation = Quaternion.Euler(-42f * eased, 0f, 20f * eased);
+                box.transform.localScale = Vector3.one * (1f + Mathf.Sin(lidT * Mathf.PI) * 0.18f);
             }
 
             if (sparkles != null)
