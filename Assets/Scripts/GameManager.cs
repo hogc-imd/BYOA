@@ -6,6 +6,7 @@ using System.Linq;
 using UnityEngine;
 using UnityEngine.AI;
 using UnityEngine.Serialization;
+using Unity.AI.Navigation;
 
 [System.Serializable]
 public class PlayerPos
@@ -37,6 +38,17 @@ public class GameManager : MonoBehaviour
     [FormerlySerializedAs("playerPos")]
     public List<PlayerPos> avatarSpawnPositions = new List<PlayerPos>();
 
+    [Header("Walkable Area Bounds (3480x768)")]
+    public Vector2 targetResolution = new Vector2(3480f, 768f);
+    [Range(0f, 0.25f)] public float areaHorizontalMargin = 0.04f;
+    [Range(0f, 0.5f)] public float areaBottomViewportY = 0.08f;
+    [Range(0.1f, 0.9f)] public float areaTopViewportY = 0.27f;
+    public bool rebuildNavMeshOnStart = true;
+
+    [Header("Reference Overlay")]
+    public GameObject referenceBackground;
+    public bool showReferenceBackground = true;
+
     [NonSerialized]
     public List<Avatar> avatars = new List<Avatar>();
     [NonSerialized]
@@ -50,6 +62,14 @@ public class GameManager : MonoBehaviour
     [NonSerialized]
     public string folderPath;
     public float checkInterval = 2f;
+
+    [Header("Random Behavior Settings")]
+    [Tooltip("When enabled, each avatar independently acts out random behaviors (dance, snowball, ski, open_gift) on its own timer.")]
+    public bool ENABLE_RANDOM_BEHAVIOR = true;
+    [Tooltip("Minimum delay in seconds before an avatar triggers its next random behavior.")]
+    public float randomBehaviorMinInterval = 4f;
+    [Tooltip("Maximum delay in seconds before an avatar triggers its next random behavior.")]
+    public float randomBehaviorMaxInterval = 12f;
 
     private readonly Dictionary<string, long> _knownFileWriteTicks = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Avatar> _avatarDictionary = new Dictionary<string, Avatar>(StringComparer.OrdinalIgnoreCase);
@@ -69,6 +89,23 @@ public class GameManager : MonoBehaviour
             Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
             folderName
         );
+
+        if (referenceBackground != null)
+        {
+            referenceBackground.SetActive(showReferenceBackground);
+        }
+
+        if (rebuildNavMeshOnStart)
+        {
+            NavMeshSurface surface = FindFirstObjectByType<NavMeshSurface>();
+            if (surface != null)
+            {
+                // Floor renderer may be disabled for transparent Spout output, so bake from colliders.
+                surface.collectObjects = CollectObjects.Children;
+                surface.useGeometry = NavMeshCollectGeometry.PhysicsColliders;
+                surface.BuildNavMesh();
+            }
+        }
     }
 
     void Start()
@@ -168,18 +205,11 @@ public class GameManager : MonoBehaviour
             newAvatar.avatarName = avatarName;
         }
 
-        if (newAvatar.team == Team.TeamA)
+        if (newAvatar.nameTag != null)
         {
-            newAvatar.nameTag.color = TeamAColor;
+            newAvatar.nameTag.color = Color.black;
         }
-        else if (newAvatar.team == Team.TeamB)
-        {
-            newAvatar.nameTag.color = TeamBColor;
-        }
-        else
-        {
-            newAvatar.nameTag.color = NeutralColor;
-        }
+        newAvatar.ConfigureNameTagStyle();
 
         newAvatar.originalY = newAvatarObj.transform.position.y;
 
@@ -199,34 +229,88 @@ public class GameManager : MonoBehaviour
             team = slot.team;
             role = slot.role;
 
-            Vector3 basePos = slot.transform != null ? slot.transform.position : transform.position;
-
-            // Add a small NavMesh offset when more avatars exist than preset spawn slots.
-            if (index >= avatarSpawnPositions.Count)
+            float groundY = slot.transform != null ? slot.transform.position.y : transform.position.y;
+            if (TryGetRandomWalkablePoint(groundY, out Vector3 areaPoint))
             {
-                Vector3 jitter = UnityEngine.Random.insideUnitSphere * 2.0f;
-                jitter.y = 0f;
-                if (NavMesh.SamplePosition(basePos + jitter, out NavMeshHit hit, 3.0f, NavMesh.AllAreas))
-                {
-                    return hit.position;
-                }
+                return areaPoint;
             }
 
-            return basePos;
+            return slot.transform != null ? slot.transform.position : transform.position;
         }
 
         team = (index % 2 == 0) ? Team.TeamA : Team.TeamB;
         role = PlayerRole.Attacker;
 
+        float fallbackY = confettiSpawnPos != null ? confettiSpawnPos.position.y : -2.89f;
+        if (TryGetRandomWalkablePoint(fallbackY, out Vector3 randomPoint))
+        {
+            return randomPoint;
+        }
+
         Vector3 center = confettiSpawnPos != null ? confettiSpawnPos.position : Vector3.zero;
-        Vector3 randomOffset = UnityEngine.Random.insideUnitSphere * 5f;
-        randomOffset.y = 0f;
-        if (NavMesh.SamplePosition(center + randomOffset, out NavMeshHit navHit, 10f, NavMesh.AllAreas))
+        if (NavMesh.SamplePosition(center, out NavMeshHit navHit, 10f, NavMesh.AllAreas))
         {
             return navHit.position;
         }
 
         return center;
+    }
+
+    public bool TryGetRandomWalkablePoint(float planeY, out Vector3 worldPoint)
+    {
+        float vx = UnityEngine.Random.Range(areaHorizontalMargin, 1f - areaHorizontalMargin);
+        float vy = UnityEngine.Random.Range(areaBottomViewportY, areaTopViewportY);
+        return TryGetAreaPoint(vx, vy, planeY, out worldPoint);
+    }
+
+    public bool TryGetViewportRay(float viewportX, float viewportY, out Ray ray)
+    {
+        Camera cam = Camera.main;
+        if (cam != null)
+        {
+            ray = cam.ViewportPointToRay(new Vector3(viewportX, viewportY, 0f));
+            return true;
+        }
+
+        ray = default;
+        return false;
+    }
+
+    public bool TryGetAreaPoint(float viewportX, float viewportY, float planeY, out Vector3 worldPoint)
+    {
+        if (TryGetViewportRay(viewportX, viewportY, out Ray ray))
+        {
+            Plane groundPlane = new Plane(Vector3.up, new Vector3(0f, planeY, 0f));
+
+            if (groundPlane.Raycast(ray, out float enter))
+            {
+                Vector3 hitPoint = ray.GetPoint(enter);
+                if (NavMesh.SamplePosition(hitPoint, out NavMeshHit navHit, 8f, NavMesh.AllAreas))
+                {
+                    worldPoint = navHit.position;
+                    return true;
+                }
+            }
+        }
+
+        worldPoint = Vector3.zero;
+        return false;
+    }
+
+    public bool TryGetWorldPointAtViewportDepth(float viewportX, float viewportY, float worldZ, out Vector3 worldPoint)
+    {
+        if (TryGetViewportRay(viewportX, viewportY, out Ray ray) && Mathf.Abs(ray.direction.z) > 0.0001f)
+        {
+            float enter = (worldZ - ray.origin.z) / ray.direction.z;
+            if (enter > 0.1f)
+            {
+                worldPoint = ray.GetPoint(enter);
+                return true;
+            }
+        }
+
+        worldPoint = Vector3.zero;
+        return false;
     }
 
     public void ReshuffleAvatars()

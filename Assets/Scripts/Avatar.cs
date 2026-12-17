@@ -45,19 +45,37 @@ public class Avatar : MonoBehaviour
     [Tooltip("Maximum time in seconds spent moving toward a single wander target before picking a new one.")]
     [SerializeField] private float maxMoveTime = 10f;
 
-    [Header("Jump Settings")]
-    [Tooltip("Peak height (in meters) of each jump.")]
+    [Header("Dance Settings")]
+    [Tooltip("Total duration (in seconds) of the dance behavior.")]
+    [SerializeField] private float danceDuration = 5f;
+
+    [Tooltip("Movement speed multiplier while slowly moving around the center area during dance.")]
+    [SerializeField] private float danceMoveSpeedMultiplier = 0.45f;
+
+    [Tooltip("Viewport min (x, y) defining the ski rink area on the right where avatars dance.")]
+    [SerializeField] private Vector2 danceCenterViewportMin = new Vector2(0.69f, 0.08f);
+
+    [Tooltip("Viewport max (x, y) defining the ski rink area on the right where avatars dance.")]
+    [SerializeField] private Vector2 danceCenterViewportMax = new Vector2(0.83f, 0.22f);
+
+    [Tooltip("Minimum time in seconds before a joint picks a new random dance angle.")]
+    [SerializeField] private float jointRetargetMinInterval = 0.65f;
+
+    [Tooltip("Maximum time in seconds before a joint picks a new random dance angle.")]
+    [SerializeField] private float jointRetargetMaxInterval = 1.4f;
+
+    [Tooltip("Smoothing time (in seconds) for each joint easing toward its target angle. Higher = smoother/slower.")]
+    [SerializeField] private float jointSmoothTime = 0.35f;
+
+    [Tooltip("Maximum angular speed (degrees per second) for each dancing joint.")]
+    [SerializeField] private float jointMaxDegreesPerSecond = 45f;
+
+    [Tooltip("Peak height (in meters) of playful hops used when laughing after a snowball hit.")]
     [SerializeField] private float jumpHeight = 1.2f;
-
-    [Tooltip("Duration (in seconds) of a single up-and-down jump.")]
-    [SerializeField] private float jumpDuration = 0.65f;
-
-    [Tooltip("Number of consecutive hops performed when triggered.")]
-    [SerializeField] private int jumpCount = 3;
 
     [Header("Snowball Settings")]
     [Tooltip("Diameter of the spawned white snowball.")]
-    [SerializeField] private float snowballSize = 0.35f;
+    [SerializeField] private float snowballSize = 0.28f;
 
     [Tooltip("Flight duration (in seconds) of the thrown snowball.")]
     [SerializeField] private float snowballFlightDuration = 0.55f;
@@ -65,18 +83,28 @@ public class Avatar : MonoBehaviour
     [Tooltip("Number of playful hops while laughing after the snowball hits.")]
     [SerializeField] private int laughHopCount = 4;
 
+    [Header("Open Gift Settings")]
+    [Tooltip("Viewport position (x, y) of the gift pile at the center of the screen.")]
+    [SerializeField] private Vector2 giftPileViewport = new Vector2(0.38f, 0.115f);
+
+    [Tooltip("Size of the green-and-red gift box.")]
+    [SerializeField] private float giftBoxSize = 0.42f;
+
+    [Tooltip("Duration (in seconds) of the excited jump after opening the present.")]
+    [SerializeField] private float giftJumpDuration = 1.0f;
+
     [Header("Ski Slope Settings")]
-    [Tooltip("Simulated vertical climb height at the peak of the slope.")]
-    [SerializeField] private float skiPeakHeight = 1.5f;
+    [Tooltip("Duration (in seconds) of the ski lift ride along the cables from the ski rental house to the top of the slope.")]
+    [SerializeField] private float skiLiftDuration = 10f;
 
-    [Tooltip("Movement speed multiplier during the slow uphill climb.")]
-    [SerializeField] private float skiClimbSpeedMultiplier = 0.45f;
+    [Tooltip("Minimum duration (in seconds) when skiing down the slope.")]
+    [SerializeField] private float skiDescentMinDuration = 6f;
 
-    [Tooltip("Duration (in seconds) of the fast ski descent to bottom center.")]
-    [SerializeField] private float skiDescentDuration = 1.8f;
+    [Tooltip("Maximum duration (in seconds) when skiing down the slope.")]
+    [SerializeField] private float skiDescentMaxDuration = 10f;
 
     [Tooltip("Lateral carve amplitude during the ski descent.")]
-    [SerializeField] private float skiCarveAmplitude = 1.4f;
+    [SerializeField] private float skiCarveAmplitude = 0.8f;
 
     [Header("Soccer Ball Settings")]
     [SerializeField] private string ballTag = "SoccerBall";
@@ -93,6 +121,12 @@ public class Avatar : MonoBehaviour
     [SerializeField] private float maxKickForce = 12f;
     [SerializeField] private float ballChaseCooldown = 3f;
 
+    [Header("Name Tag Style")]
+    [SerializeField] private Color nameTextColor = Color.black;
+    [SerializeField] private Color nameOutlineColor = Color.white;
+    [SerializeField] [Range(0f, 1f)] private float nameOutlineWidth = 0.25f;
+    [SerializeField] [Range(-1f, 1f)] private float nameFaceDilate = 0.15f;
+
     [Header("Object Refs")]
     public Animator animator;
     public Renderer rend;
@@ -104,14 +138,32 @@ public class Avatar : MonoBehaviour
     [NonSerialized] public Vector3 homePosition;
     [NonSerialized] public bool isCarryingBall = false;
 
+    private static Material _sharedNameTagMaterial;
+
+    private class DanceJoint
+    {
+        public Transform bone;
+        public float maxAngle;
+        public float currentAngle;
+        public float targetAngle;
+        public float velocity;
+        public float nextRetargetTime;
+    }
+
     private float baseAgentOffset;
     private float defaultAgentSpeed = 2f;
     private Quaternion baseRotation;
     private Coroutine wanderCoroutine;
-    private Coroutine jumpCoroutine;
     private Coroutine activeBehaviorCoroutine;
+    private Coroutine randomBehaviorCoroutine;
     private GameObject activeSnowball;
+    private GameObject activeGiftBox;
     private bool isPerformingBehavior;
+    private bool isDancing;
+    private float danceBlendWeight;
+    private readonly System.Collections.Generic.List<DanceJoint> danceJoints = new System.Collections.Generic.List<DanceJoint>();
+
+    private static readonly string[] RandomBehaviors = { "dance", "snowball", "ski", "open_gift" };
 
     void Awake()
     {
@@ -125,6 +177,8 @@ public class Avatar : MonoBehaviour
             baseAgentOffset = agent.baseOffset;
             defaultAgentSpeed = agent.speed;
         }
+
+        CacheDanceJoints();
     }
 
     void Start()
@@ -138,14 +192,121 @@ public class Avatar : MonoBehaviour
             agent.updateRotation = false;
             agent.obstacleAvoidanceType = ObstacleAvoidanceType.HighQualityObstacleAvoidance;
             agent.avoidancePriority = Random.Range(0, 100);
+
+            if (!agent.isOnNavMesh && NavMesh.SamplePosition(transform.position, out NavMeshHit hit, 10f, NavMesh.AllAreas))
+            {
+                agent.Warp(hit.position);
+                originalY = transform.position.y;
+                homePosition = transform.position;
+            }
         }
 
+        ConfigureNameTagStyle();
         StartWandering();
+        StartRandomBehaviorLoop();
+    }
+
+    public void ConfigureNameTagStyle()
+    {
+        if (nameTag == null)
+            return;
+
+        nameTag.color = nameTextColor;
+
+        if (_sharedNameTagMaterial == null && nameTag.fontSharedMaterial != null)
+        {
+            _sharedNameTagMaterial = new Material(nameTag.fontSharedMaterial);
+            _sharedNameTagMaterial.name = "AvatarNameTag_BlackWithWhiteOutline";
+        }
+
+        if (_sharedNameTagMaterial != null)
+        {
+            _sharedNameTagMaterial.EnableKeyword("OUTLINE_ON");
+            _sharedNameTagMaterial.DisableKeyword("UNDERLAY_ON");
+            _sharedNameTagMaterial.SetColor("_FaceColor", Color.white);
+            _sharedNameTagMaterial.SetColor("_OutlineColor", nameOutlineColor);
+            _sharedNameTagMaterial.SetFloat("_OutlineWidth", nameOutlineWidth);
+            _sharedNameTagMaterial.SetFloat("_FaceDilate", nameFaceDilate);
+            nameTag.fontSharedMaterial = _sharedNameTagMaterial;
+        }
     }
 
     void OnDisable()
     {
+        randomBehaviorCoroutine = null;
         CleanupBehaviorState();
+    }
+
+    private void StartRandomBehaviorLoop()
+    {
+        if (randomBehaviorCoroutine != null)
+        {
+            StopCoroutine(randomBehaviorCoroutine);
+        }
+
+        randomBehaviorCoroutine = StartCoroutine(RandomBehaviorRoutine());
+    }
+
+    private IEnumerator RandomBehaviorRoutine()
+    {
+        // Wait one frame for GameManager and NavMeshAgent initialization.
+        yield return null;
+
+        bool isFirstTrigger = true;
+
+        while (enabled && gameObject.activeInHierarchy)
+        {
+            GameManager gm = GameManager.Instance;
+            if (gm == null || !gm.ENABLE_RANDOM_BEHAVIOR)
+            {
+                isFirstTrigger = true;
+                yield return new WaitForSeconds(0.5f);
+                continue;
+            }
+
+            // Wait until any active behavior finishes before starting the next cooldown.
+            while (enabled && gameObject.activeInHierarchy && isPerformingBehavior)
+            {
+                yield return null;
+            }
+
+            float minInterval = Mathf.Max(0.5f, gm.randomBehaviorMinInterval);
+            float maxInterval = Mathf.Max(minInterval, gm.randomBehaviorMaxInterval);
+            float delay = isFirstTrigger
+                ? Random.Range(Mathf.Min(1f, minInterval), maxInterval)
+                : Random.Range(minInterval, maxInterval);
+            isFirstTrigger = false;
+
+            float elapsed = 0f;
+            while (enabled && gameObject.activeInHierarchy && elapsed < delay)
+            {
+                gm = GameManager.Instance;
+                if (gm == null || !gm.ENABLE_RANDOM_BEHAVIOR)
+                    break;
+
+                if (isPerformingBehavior)
+                {
+                    elapsed = -1f;
+                    break;
+                }
+
+                elapsed += Time.deltaTime;
+                yield return null;
+            }
+
+            gm = GameManager.Instance;
+            if (elapsed < 0f || gm == null || !gm.ENABLE_RANDOM_BEHAVIOR)
+                continue;
+
+            if (isPerformingBehavior)
+                continue;
+
+            if (agent != null && (!agent.enabled || !agent.isOnNavMesh))
+                continue;
+
+            string randomEmote = RandomBehaviors[Random.Range(0, RandomBehaviors.Length)];
+            PlayEmote(randomEmote);
+        }
     }
 
     public void StartWandering()
@@ -166,9 +327,10 @@ public class Avatar : MonoBehaviour
         string normalized = emote.Trim().ToLowerInvariant();
         switch (normalized)
         {
+            case "dance":
             case "jump":
             case "bounce":
-                TriggerJump();
+                TriggerDance();
                 break;
 
             case "snowball":
@@ -182,18 +344,18 @@ public class Avatar : MonoBehaviour
             case "skislope":
                 StartExclusiveBehavior(SkiSlopeRoutine());
                 break;
+
+            case "open_gift":
+            case "opengift":
+            case "gift":
+                StartExclusiveBehavior(OpenGiftRoutine());
+                break;
         }
     }
 
-    public void TriggerJump()
+    public void TriggerDance()
     {
-        if (jumpCoroutine != null)
-        {
-            StopCoroutine(jumpCoroutine);
-            ResetJumpHeight();
-        }
-
-        jumpCoroutine = StartCoroutine(JumpRoutine(jumpHeight, jumpDuration, jumpCount));
+        StartExclusiveBehavior(DanceRoutine());
     }
 
     private void StartExclusiveBehavior(IEnumerator routine)
@@ -202,12 +364,6 @@ public class Avatar : MonoBehaviour
         {
             StopCoroutine(activeBehaviorCoroutine);
             activeBehaviorCoroutine = null;
-        }
-
-        if (jumpCoroutine != null)
-        {
-            StopCoroutine(jumpCoroutine);
-            jumpCoroutine = null;
         }
 
         CleanupBehaviorState();
@@ -225,10 +381,20 @@ public class Avatar : MonoBehaviour
 
     private void CleanupBehaviorState()
     {
+        isDancing = false;
+        danceBlendWeight = 0f;
+        ResetDanceJoints();
+
         if (activeSnowball != null)
         {
             Destroy(activeSnowball);
             activeSnowball = null;
+        }
+
+        if (activeGiftBox != null)
+        {
+            Destroy(activeGiftBox);
+            activeGiftBox = null;
         }
 
         transform.localRotation = baseRotation;
@@ -247,28 +413,283 @@ public class Avatar : MonoBehaviour
         ResetJumpHeight();
     }
 
-    private IEnumerator JumpRoutine(float height, float singleDuration, int hops)
+    void LateUpdate()
     {
-        int safeHops = Mathf.Max(1, hops);
-        float safeDuration = Mathf.Max(0.1f, singleDuration);
+        if (!isDancing && danceBlendWeight <= 0.001f)
+            return;
 
-        for (int i = 0; i < safeHops; i++)
+        float targetWeight = isDancing ? 1f : 0f;
+        danceBlendWeight = Mathf.MoveTowards(danceBlendWeight, targetWeight, Time.deltaTime * 4f);
+
+        if (danceBlendWeight <= 0.001f)
+            return;
+
+        // Rotate strictly around the 2D avatar plane normal so limbs stay flat on the 2D plane.
+        Vector3 planeNormal = animator != null ? animator.transform.right : transform.forward;
+
+        float safeSmoothTime = Mathf.Max(0.05f, jointSmoothTime);
+        float safeMaxSpeed = Mathf.Max(5f, jointMaxDegreesPerSecond);
+
+        for (int i = 0; i < danceJoints.Count; i++)
+        {
+            DanceJoint joint = danceJoints[i];
+            if (joint.bone == null)
+                continue;
+
+            if (isDancing && Time.time >= joint.nextRetargetTime)
+            {
+                joint.targetAngle = Random.Range(-joint.maxAngle, joint.maxAngle);
+                joint.nextRetargetTime = Time.time + Random.Range(jointRetargetMinInterval, jointRetargetMaxInterval);
+            }
+            else if (!isDancing)
+            {
+                joint.targetAngle = 0f;
+            }
+
+            joint.currentAngle = Mathf.SmoothDamp(
+                joint.currentAngle,
+                joint.targetAngle,
+                ref joint.velocity,
+                safeSmoothTime,
+                safeMaxSpeed);
+            float weightedAngle = joint.currentAngle * danceBlendWeight;
+
+            joint.bone.rotation = Quaternion.AngleAxis(weightedAngle, planeNormal) * joint.bone.rotation;
+        }
+    }
+
+    private void CacheDanceJoints()
+    {
+        danceJoints.Clear();
+        Transform rigRoot = animator != null ? animator.transform : transform;
+        Transform[] bones = rigRoot.GetComponentsInChildren<Transform>(false);
+
+        for (int i = 0; i < bones.Length; i++)
+        {
+            Transform bone = bones[i];
+            if (TryGetDanceJointLimit(bone.name, out float maxAngle))
+            {
+                danceJoints.Add(new DanceJoint
+                {
+                    bone = bone,
+                    maxAngle = maxAngle,
+                    currentAngle = 0f,
+                    targetAngle = 0f,
+                    nextRetargetTime = 0f
+                });
+            }
+        }
+    }
+
+    private static bool TryGetDanceJointLimit(string boneName, out float maxAngle)
+    {
+        switch (boneName)
+        {
+            case "mixamorig:LeftShoulder":
+            case "mixamorig:RightShoulder":
+                maxAngle = 10f;
+                return true;
+            case "mixamorig:LeftArm":
+            case "mixamorig:RightArm":
+                maxAngle = 28f;
+                return true;
+            case "mixamorig:LeftForeArm":
+            case "mixamorig:RightForeArm":
+                maxAngle = 32f;
+                return true;
+            case "mixamorig:LeftUpLeg":
+            case "mixamorig:RightUpLeg":
+                maxAngle = 18f;
+                return true;
+            case "mixamorig:LeftLeg":
+            case "mixamorig:RightLeg":
+                maxAngle = 22f;
+                return true;
+            default:
+                maxAngle = 0f;
+                return false;
+        }
+    }
+
+    private void ResetDanceJoints()
+    {
+        for (int i = 0; i < danceJoints.Count; i++)
+        {
+            danceJoints[i].currentAngle = 0f;
+            danceJoints[i].targetAngle = 0f;
+            danceJoints[i].velocity = 0f;
+            danceJoints[i].nextRetargetTime = 0f;
+        }
+    }
+
+    private IEnumerator DanceRoutine()
+    {
+        if (danceJoints.Count == 0)
+        {
+            CacheDanceJoints();
+        }
+
+        ResetDanceJoints();
+
+        // Walk into the center area first if the avatar is far outside it.
+        Vector3 centerTarget = GetRandomCenterDancePoint();
+        if (agent != null && agent.enabled && agent.isOnNavMesh)
+        {
+            float distToCenter = Vector3.Distance(transform.position, centerTarget);
+            if (distToCenter > 4f)
+            {
+                agent.speed = defaultAgentSpeed;
+                agent.isStopped = false;
+                agent.SetDestination(centerTarget);
+                PlayAnimation("Walk");
+
+                float walkElapsed = 0f;
+                while (walkElapsed < 8f && agent != null && agent.enabled && agent.isOnNavMesh)
+                {
+                    if (!agent.pathPending && agent.remainingDistance <= Mathf.Max(agent.stoppingDistance, 1.5f))
+                        break;
+
+                    walkElapsed += 0.1f;
+                    yield return new WaitForSeconds(0.1f);
+                }
+            }
+        }
+
+        isDancing = true;
+
+        float totalDuration = Mathf.Max(1.5f, danceDuration);
+        float slowSpeed = Mathf.Max(0.35f, defaultAgentSpeed * danceMoveSpeedMultiplier);
+        float elapsed = 0f;
+
+        if (agent != null && agent.enabled && agent.isOnNavMesh)
+        {
+            agent.speed = slowSpeed;
+            agent.isStopped = false;
+            agent.SetDestination(GetRandomCenterDancePoint());
+            PlayAnimation("Walk");
+        }
+
+        float nextMovePickTime = 0f;
+
+        while (elapsed < totalDuration)
+        {
+            // Gently pick slow drift targets inside the center area while dancing.
+            if (agent != null && agent.enabled && agent.isOnNavMesh)
+            {
+                bool reached = !agent.pathPending && agent.remainingDistance <= Mathf.Max(agent.stoppingDistance, 0.45f);
+                if (reached || elapsed >= nextMovePickTime)
+                {
+                    agent.isStopped = false;
+                    agent.SetDestination(GetRandomCenterDancePoint());
+                    PlayAnimation("Walk");
+                    nextMovePickTime = elapsed + Random.Range(1.5f, 2.8f);
+                }
+            }
+
+            // Fade joints smoothly back to neutral in the final 0.35s.
+            if (totalDuration - elapsed <= 0.35f)
+            {
+                isDancing = false;
+            }
+
+            elapsed += Time.deltaTime;
+            yield return null;
+        }
+
+        isDancing = false;
+        danceBlendWeight = 0f;
+        ResetDanceJoints();
+        PlayAnimation("Idle");
+    }
+
+    private Vector3 GetRandomCenterDancePoint()
+    {
+        float minX = Mathf.Min(danceCenterViewportMin.x, danceCenterViewportMax.x);
+        float maxX = Mathf.Max(danceCenterViewportMin.x, danceCenterViewportMax.x);
+        float minY = Mathf.Min(danceCenterViewportMin.y, danceCenterViewportMax.y);
+        float maxY = Mathf.Max(danceCenterViewportMin.y, danceCenterViewportMax.y);
+
+        float centerX = (minX + maxX) * 0.5f;
+        float centerY = (minY + maxY) * 0.5f;
+        float halfW = (maxX - minX) * 0.5f;
+        float halfH = (maxY - minY) * 0.5f;
+
+        // Sample uniformly within the oval ski rink bounds.
+        float angle = Random.Range(0f, Mathf.PI * 2f);
+        float radius = Mathf.Sqrt(Random.Range(0f, 1f));
+        float vx = centerX + Mathf.Cos(angle) * radius * halfW;
+        float vy = centerY + Mathf.Sin(angle) * radius * halfH;
+
+        if (GameManager.Instance != null &&
+            GameManager.Instance.TryGetAreaPoint(vx, vy, originalY, out Vector3 rinkPoint))
+        {
+            return rinkPoint;
+        }
+
+        Vector3 fallbackCenter = Vector3.zero;
+        if (GameManager.Instance != null && GameManager.Instance.confettiSpawnPos != null)
+        {
+            fallbackCenter = GameManager.Instance.confettiSpawnPos.position;
+        }
+
+        if (TryGetRandomNavMeshPosition(fallbackCenter, 3.5f, out Vector3 navPoint))
+        {
+            return navPoint;
+        }
+
+        return transform.position;
+    }
+
+    private IEnumerator OpenGiftRoutine()
+    {
+        float targetVx = Mathf.Clamp(giftPileViewport.x + Random.Range(-0.025f, 0.025f), 0.05f, 0.95f);
+        float targetVy = Mathf.Clamp(giftPileViewport.y + Random.Range(-0.015f, 0.015f), 0.05f, 0.30f);
+        Vector3 giftSpot = GetAreaWaypoint(targetVx, targetVy, new Vector3(-2.5f, originalY, 1.0f));
+
+        // 1. Walk to the pile of presents at the center of the screen.
+        IEnumerator walkToGift = MoveToPointRoutine(giftSpot, defaultAgentSpeed, 0f, 0f, 0f, 10f);
+        while (walkToGift.MoveNext())
+        {
+            yield return walkToGift.Current;
+        }
+
+        if (agent != null && agent.enabled && agent.isOnNavMesh)
+        {
+            agent.isStopped = true;
+            agent.ResetPath();
+        }
+        PlayAnimation("Idle");
+
+        // 2. Spawn and open the green gift box with red cross stripes.
+        Vector3 boxPos = new Vector3(transform.position.x + 0.55f, originalY, transform.position.z - 0.15f);
+        IEnumerator openAnim = GiftHelper.OpenPresentRoutine(boxPos, giftBoxSize, go => activeGiftBox = go);
+        while (openAnim.MoveNext())
+        {
+            yield return openAnim.Current;
+        }
+        activeGiftBox = null;
+
+        // 3. Jump in excitement for 1 second.
+        float totalJumpTime = Mathf.Max(0.2f, giftJumpDuration);
+        int hops = 2;
+        float hopTime = totalJumpTime / hops;
+        float hopHeight = jumpHeight * 0.9f;
+
+        for (int i = 0; i < hops; i++)
         {
             float elapsed = 0f;
-            while (elapsed < safeDuration)
+            while (elapsed < hopTime)
             {
-                float progress = elapsed / safeDuration;
-                float offset = Mathf.Sin(Mathf.PI * progress) * height;
-                ApplyVerticalOffset(offset);
+                float progress = elapsed / hopTime;
+                ApplyVerticalOffset(Mathf.Sin(Mathf.PI * progress) * hopHeight);
                 elapsed += Time.deltaTime;
                 yield return null;
             }
-
             ApplyVerticalOffset(0f);
         }
 
         ResetJumpHeight();
-        jumpCoroutine = null;
+        yield return new WaitForSeconds(0.15f);
     }
 
     private IEnumerator ThrowSnowballRoutine()
@@ -362,23 +783,14 @@ public class Avatar : MonoBehaviour
 
     private IEnumerator SkiSlopeRoutine()
     {
-        Vector3 bottomRight = GetAreaWaypoint(0.84f, 0.14f, new Vector3(7.5f, originalY, 5.5f));
-        Vector3 midHeightPeak = GetAreaWaypoint(0.80f, 0.44f, new Vector3(8.5f, originalY, 13.0f));
-        Vector3 bottomCenter = GetAreaWaypoint(0.50f, 0.14f, new Vector3(0.1f, originalY, 5.5f));
+        Vector3 rentalHouseFront = GetAreaWaypoint(0.165f, 0.185f, new Vector3(-11.0f, originalY, 2.5f));
+        Vector3 slopeEndSpot = GetAreaWaypoint(0.19f, 0.17f, new Vector3(-10.0f, originalY, 2.2f));
 
-        // 1. Move to the bottom right of the area.
-        IEnumerator moveToStart = MoveToPointRoutine(bottomRight, defaultAgentSpeed, 0f, 0f, 0f, 10f);
-        while (moveToStart.MoveNext())
+        // 1. Move to the ski rental house on the left.
+        IEnumerator moveToHouse = MoveToPointRoutine(rentalHouseFront, defaultAgentSpeed, 0f, 0f, 0f, 12f);
+        while (moveToHouse.MoveNext())
         {
-            yield return moveToStart.Current;
-        }
-
-        // 2. Slowly 'climb' up to 1/2 height of the area (simulated slope ascent).
-        float climbSpeed = Mathf.Max(0.4f, defaultAgentSpeed * skiClimbSpeedMultiplier);
-        IEnumerator climb = MoveToPointRoutine(midHeightPeak, climbSpeed, 0f, skiPeakHeight, -8f, 14f);
-        while (climb.MoveNext())
-        {
-            yield return climb.Current;
+            yield return moveToHouse.Current;
         }
 
         if (agent != null && agent.enabled && agent.isOnNavMesh)
@@ -386,44 +798,52 @@ public class Avatar : MonoBehaviour
             agent.isStopped = true;
         }
         PlayAnimation("Idle");
-        yield return new WaitForSeconds(0.35f);
+        yield return new WaitForSeconds(0.25f);
 
-        // 3. 'Ski' smoothly down from the peak to the bottom center of the screen.
-        Vector3 startPos = transform.position;
         if (agent != null)
         {
             agent.enabled = false;
         }
 
-        PlayAnimation("Idle");
-        Vector3 slopeDir = (bottomCenter - startPos);
-        slopeDir.y = 0f;
-        Vector3 sideAxis = slopeDir.sqrMagnitude > 0.001f
-            ? Vector3.Cross(Vector3.up, slopeDir.normalized)
-            : Vector3.right;
-
-        float safeDuration = Mathf.Max(0.5f, skiDescentDuration);
-        float elapsed = 0f;
-
-        while (elapsed < safeDuration)
+        // 2. Take the ski lift (10s) following the grey cables from the rental house -> middle pole -> top slope pole.
+        Vector3[] liftPath = new Vector3[]
         {
-            float t = elapsed / safeDuration;
-            // Ease-in acceleration as the avatar skis down the slope.
-            float speedProgress = t * t * (2f - t);
-            float carve = Mathf.Sin(t * Mathf.PI * 2f) * skiCarveAmplitude * Mathf.Sin(Mathf.PI * t);
+            transform.position,
+            GetDepthWaypoint(0.20f, 0.445f, 8.5f, new Vector3(-10f, originalY + 3f, 8.5f)),
+            GetDepthWaypoint(0.388f, 0.62f, 11.0f, new Vector3(-4f, originalY + 6f, 11.0f)),
+            GetDepthWaypoint(0.883f, 0.94f, 14.0f, new Vector3(14f, originalY + 11f, 14.0f)),
+            GetDepthWaypoint(0.875f, 0.86f, 14.0f, new Vector3(13.5f, originalY + 9.5f, 14.0f))
+        };
 
-            Vector3 flatPos = Vector3.Lerp(startPos, bottomCenter, speedProgress) + sideAxis * carve;
-            float heightOffset = Mathf.Lerp(skiPeakHeight, 0f, speedProgress);
-            flatPos.y = originalY + heightOffset;
-
-            transform.position = flatPos;
-            transform.localRotation = baseRotation * Quaternion.Euler(12f, 0f, Mathf.Cos(t * Mathf.PI * 2f) * 14f);
-
-            elapsed += Time.deltaTime;
-            yield return null;
+        IEnumerator rideLift = FollowPolylineRoutine(liftPath, Mathf.Max(1f, skiLiftDuration), 0f, 0f);
+        while (rideLift.MoveNext())
+        {
+            yield return rideLift.Current;
         }
 
-        transform.position = new Vector3(bottomCenter.x, originalY, bottomCenter.z);
+        yield return new WaitForSeconds(0.25f);
+
+        // 3. Ski down from the top of the slope to in front of the ski rental house (6s to 10s).
+        float minDown = Mathf.Min(skiDescentMinDuration, skiDescentMaxDuration);
+        float maxDown = Mathf.Max(skiDescentMinDuration, skiDescentMaxDuration);
+        float descentDuration = Random.Range(Mathf.Max(1f, minDown), Mathf.Max(1f, maxDown));
+
+        Vector3[] skiPath = new Vector3[]
+        {
+            transform.position,
+            GetDepthWaypoint(0.68f, 0.56f, 11.5f, new Vector3(7f, originalY + 5f, 11.5f)),
+            GetDepthWaypoint(0.52f, 0.34f, 9.0f, new Vector3(0.5f, originalY + 2.5f, 9.0f)),
+            GetDepthWaypoint(0.32f, 0.22f, 6.0f, new Vector3(-6f, originalY + 0.8f, 6.0f)),
+            slopeEndSpot
+        };
+
+        IEnumerator skiDown = FollowPolylineRoutine(skiPath, descentDuration, skiCarveAmplitude, 12f);
+        while (skiDown.MoveNext())
+        {
+            yield return skiDown.Current;
+        }
+
+        transform.position = new Vector3(slopeEndSpot.x, originalY, slopeEndSpot.z);
         transform.localRotation = baseRotation;
 
         if (agent != null)
@@ -431,11 +851,83 @@ public class Avatar : MonoBehaviour
             agent.enabled = true;
             if (agent.isOnNavMesh)
             {
-                agent.Warp(bottomCenter);
+                agent.Warp(slopeEndSpot);
             }
         }
 
-        yield return new WaitForSeconds(0.4f);
+        yield return new WaitForSeconds(0.35f);
+    }
+
+    private Vector3 GetDepthWaypoint(float viewportX, float viewportY, float worldZ, Vector3 fallback)
+    {
+        if (GameManager.Instance != null &&
+            GameManager.Instance.TryGetWorldPointAtViewportDepth(viewportX, viewportY, worldZ, out Vector3 worldPoint))
+        {
+            return worldPoint;
+        }
+
+        return fallback;
+    }
+
+    private IEnumerator FollowPolylineRoutine(
+        Vector3[] points,
+        float duration,
+        float carveAmplitude,
+        float leanDegrees)
+    {
+        if (points == null || points.Length < 2)
+            yield break;
+
+        float[] cumulativeLengths = new float[points.Length];
+        float totalLength = 0f;
+        for (int i = 1; i < points.Length; i++)
+        {
+            totalLength += Vector3.Distance(points[i - 1], points[i]);
+            cumulativeLengths[i] = totalLength;
+        }
+
+        if (totalLength <= 0.001f)
+            yield break;
+
+        float safeDuration = Mathf.Max(0.2f, duration);
+        float elapsed = 0f;
+
+        while (elapsed < safeDuration)
+        {
+            float t = elapsed / safeDuration;
+            float distanceAlong = t * totalLength;
+
+            int segIndex = 0;
+            while (segIndex < points.Length - 2 && cumulativeLengths[segIndex + 1] < distanceAlong)
+            {
+                segIndex++;
+            }
+
+            float segStart = cumulativeLengths[segIndex];
+            float segLen = Mathf.Max(0.0001f, cumulativeLengths[segIndex + 1] - segStart);
+            float segT = Mathf.Clamp01((distanceAlong - segStart) / segLen);
+
+            Vector3 pos = Vector3.Lerp(points[segIndex], points[segIndex + 1], segT);
+
+            if (carveAmplitude > 0.001f)
+            {
+                float carve = Mathf.Sin(t * Mathf.PI * 3f) * carveAmplitude * Mathf.Sin(Mathf.PI * t);
+                pos += Vector3.right * carve;
+            }
+
+            transform.position = pos;
+
+            if (leanDegrees > 0.01f)
+            {
+                transform.localRotation = baseRotation * Quaternion.Euler(0f, 0f, Mathf.Cos(t * Mathf.PI * 3f) * leanDegrees);
+            }
+
+            elapsed += Time.deltaTime;
+            yield return null;
+        }
+
+        transform.position = points[points.Length - 1];
+        transform.localRotation = baseRotation;
     }
 
     private IEnumerator MoveToPointRoutine(
@@ -490,6 +982,12 @@ public class Avatar : MonoBehaviour
 
     private Vector3 GetAreaWaypoint(float viewportX, float viewportY, Vector3 fallbackWorldPoint)
     {
+        if (GameManager.Instance != null &&
+            GameManager.Instance.TryGetAreaPoint(viewportX, viewportY, originalY, out Vector3 areaPoint))
+        {
+            return areaPoint;
+        }
+
         Camera cam = Camera.main;
         if (cam != null)
         {
@@ -563,7 +1061,15 @@ public class Avatar : MonoBehaviour
 
             if (agent != null && agent.enabled && agent.isOnNavMesh)
             {
-                if (TryGetRandomNavMeshPosition(homePosition, wanderRadius, out Vector3 targetPos))
+                Vector3 targetPos = Vector3.zero;
+                bool hasTarget = GameManager.Instance != null &&
+                                 GameManager.Instance.TryGetRandomWalkablePoint(originalY, out targetPos);
+                if (!hasTarget)
+                {
+                    hasTarget = TryGetRandomNavMeshPosition(homePosition, wanderRadius, out targetPos);
+                }
+
+                if (hasTarget)
                 {
                     agent.speed = defaultAgentSpeed;
                     agent.isStopped = false;

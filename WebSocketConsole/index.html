@@ -217,18 +217,19 @@
     <div class="card">
       <h2>Quick Behavior Controls</h2>
       <div class="row" style="margin-bottom: 14px;">
-        <button id="jumpAllBtn" class="jump-all" disabled>Jump All (all:jump)</button>
+        <button id="danceAllBtn" class="jump-all" disabled>Dance All (all:dance)</button>
         <button id="snowballAllBtn" class="primary" disabled>Throw Snowball All (all:snowball)</button>
         <button id="skiAllBtn" class="primary" disabled>Ski Slope All (all:ski)</button>
+        <button id="openGiftAllBtn" class="primary" disabled>Open Gift All (all:open_gift)</button>
       </div>
 
       <div class="row">
         <input id="avatarNameInput" class="grow" type="text" placeholder="Avatar name (e.g. MBAPPE or all)" value="all" />
         <select id="emoteSelect" aria-label="Behavior">
-          <option value="jump">jump</option>
+          <option value="dance">dance</option>
           <option value="snowball">snowball</option>
           <option value="ski">ski</option>
-          <option value="bounce">bounce</option>
+          <option value="open_gift">open_gift</option>
         </select>
         <button id="sendTargetBtn" class="primary" disabled>Send Command</button>
       </div>
@@ -259,9 +260,10 @@
     const connectBtn = document.getElementById('connectBtn');
     const disconnectBtn = document.getElementById('disconnectBtn');
     const refreshAvatarsBtn = document.getElementById('refreshAvatarsBtn');
-    const jumpAllBtn = document.getElementById('jumpAllBtn');
+    const danceAllBtn = document.getElementById('danceAllBtn');
     const snowballAllBtn = document.getElementById('snowballAllBtn');
     const skiAllBtn = document.getElementById('skiAllBtn');
+    const openGiftAllBtn = document.getElementById('openGiftAllBtn');
     const avatarNameInput = document.getElementById('avatarNameInput');
     const emoteSelect = document.getElementById('emoteSelect');
     const sendTargetBtn = document.getElementById('sendTargetBtn');
@@ -292,9 +294,10 @@
       connectBtn.disabled = state !== 'disconnected';
       disconnectBtn.disabled = state === 'disconnected';
       refreshAvatarsBtn.disabled = !isOpen;
-      jumpAllBtn.disabled = !isOpen;
+      danceAllBtn.disabled = !isOpen;
       snowballAllBtn.disabled = !isOpen;
       skiAllBtn.disabled = !isOpen;
+      openGiftAllBtn.disabled = !isOpen;
       sendTargetBtn.disabled = !isOpen;
       sendRawBtn.disabled = !isOpen;
 
@@ -391,9 +394,10 @@
     connectBtn.addEventListener('click', connect);
     disconnectBtn.addEventListener('click', disconnect);
     refreshAvatarsBtn.addEventListener('click', () => sendCommand('get_avatars'));
-    jumpAllBtn.addEventListener('click', () => sendCommand('all:jump'));
+    danceAllBtn.addEventListener('click', () => sendCommand('all:dance'));
     snowballAllBtn.addEventListener('click', () => sendCommand('all:snowball'));
     skiAllBtn.addEventListener('click', () => sendCommand('all:ski'));
+    openGiftAllBtn.addEventListener('click', () => sendCommand('all:open_gift'));
 
     emoteSelect.addEventListener('change', () => {
       document.querySelectorAll('.avatar-btn').forEach((btn) => {
