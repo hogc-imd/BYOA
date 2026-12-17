@@ -200,6 +200,7 @@ public class Avatar : MonoBehaviour
     private float skiLiftLaunchDelay;
 
     public bool IsWaitingInCableCar => isSkiingActive && inCableCarCabin;
+    public bool IsReturningForSwap => isReturningForSwap;
     private float danceBlendWeight;
     private readonly System.Collections.Generic.List<DanceJoint> danceJoints = new System.Collections.Generic.List<DanceJoint>();
 
@@ -312,17 +313,14 @@ public class Avatar : MonoBehaviour
 
     public void BeginReturnToHouseForSwap(int swapGroupIndex, Vector3 exactHidePoint)
     {
-        if (activeBehaviorCoroutine != null)
-        {
-            StopCoroutine(activeBehaviorCoroutine);
-            activeBehaviorCoroutine = null;
-        }
+        if (isReturningForSwap && idleOutsideGroupIndex == swapGroupIndex && hideInCrowdCoroutine != null)
+            return;
 
-        CleanupBehaviorState();
-        isPerformingBehavior = false;
+        // Do not interrupt an in-progress action (e.g., skiing down the slope or opening a gift);
+        // mark returning so no new random action starts, and wait until the current action finishes.
         isReturningForSwap = true;
 
-        // Still considered idleOutside while walking to the ski rental house;
+        // Still considered idleOutside while finishing any current action and walking to the house;
         // transitions to IdleCrowd only once it arrives and switches out.
         crowdState = AvatarCrowdState.IdleOutside;
         idleOutsideGroupIndex = swapGroupIndex;
@@ -474,6 +472,19 @@ public class Avatar : MonoBehaviour
 
     private IEnumerator ReturnToHouseAndSwapRoutine(int swapGroupIndex, Vector3 exactHidePoint)
     {
+        // Wait cleanly until any currently running behavior finishes before walking back to the house.
+        while (isReturningForSwap && enabled && gameObject.activeInHierarchy &&
+               (isPerformingBehavior || activeBehaviorCoroutine != null))
+        {
+            yield return new WaitForSeconds(0.15f);
+        }
+
+        if (!isReturningForSwap || crowdState != AvatarCrowdState.IdleOutside)
+        {
+            hideInCrowdCoroutine = null;
+            yield break;
+        }
+
         yield return StartCoroutine(WalkTowardExactPoint(exactHidePoint, () => isReturningForSwap));
 
         hideInCrowdCoroutine = null;
@@ -705,7 +716,6 @@ public class Avatar : MonoBehaviour
     {
         isDancing = false;
         isSkiingActive = false;
-        isReturningForSwap = false;
         skiLiftBoarded = false;
         inCableCarCabin = false;
         skiLiftLaunchDelay = 0f;

@@ -134,6 +134,11 @@ public class GameManager : MonoBehaviour
         folderPath = ResolveAvatarFolderPath();
         Debug.Log("Watching avatar folder: " + folderPath);
 
+        if (referenceBackground == null)
+        {
+            referenceBackground = GameObject.Find("ReferenceBackground");
+        }
+
         if (referenceBackground != null)
         {
             referenceBackground.SetActive(showReferenceBackground);
@@ -815,7 +820,9 @@ public class GameManager : MonoBehaviour
             for (int i = 0; i < group.Count && outgoing.Count < swapCount; i++)
             {
                 Avatar candidate = group[i];
-                if (candidate != null && candidate.crowdState == AvatarCrowdState.IdleOutside)
+                if (candidate != null &&
+                    candidate.crowdState == AvatarCrowdState.IdleOutside &&
+                    !candidate.IsReturningForSwap)
                 {
                     outgoing.Add(candidate);
                 }
