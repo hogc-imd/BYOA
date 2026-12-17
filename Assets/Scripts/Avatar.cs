@@ -148,6 +148,8 @@ public class Avatar : MonoBehaviour
     public Renderer rend;
     public TextMeshProUGUI nameTag;
     public string avatarName;
+    public string avatarId;
+    public string avatarFileName;
 
     [NonSerialized] public NavMeshAgent agent;
     [NonSerialized] public float originalY;
@@ -654,12 +656,15 @@ public class Avatar : MonoBehaviour
         if (string.IsNullOrWhiteSpace(emote))
             return;
 
-        string normalized = emote.Trim().ToLowerInvariant();
+        string normalized = emote.Trim().ToLowerInvariant().Replace(' ', '_').Replace('-', '_');
         switch (normalized)
         {
             case "dance":
             case "jump":
             case "bounce":
+            case "figure_skating":
+            case "figureskating":
+            case "skating":
                 TriggerDance();
                 break;
 
@@ -672,6 +677,9 @@ public class Avatar : MonoBehaviour
             case "ski":
             case "ski_slope":
             case "skislope":
+            case "go_skiing":
+            case "goskiing":
+            case "skiing":
                 if (!isSkiingActive)
                 {
                     StartExclusiveBehavior(SkiSlopeRoutine());
@@ -681,6 +689,10 @@ public class Avatar : MonoBehaviour
             case "open_gift":
             case "opengift":
             case "gift":
+            case "open_a_present":
+            case "openapresent":
+            case "open_present":
+            case "present":
                 StartExclusiveBehavior(OpenGiftRoutine());
                 break;
         }

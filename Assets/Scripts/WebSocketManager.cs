@@ -11,11 +11,15 @@ public class WebSocketManager : MonoBehaviour
     private class EmotePayload
     {
         public string type;
+        public string file;
+        public string avatarId;
         public string name;
         public string target;
         public string emote;
         public string action;
+        public string actionId;
         public string command;
+        public long timestamp;
     }
 
     [Serializable]
@@ -26,7 +30,7 @@ public class WebSocketManager : MonoBehaviour
     }
 
     private WebSocket _socket;
-    [SerializeField] private string serverUrl = "ws://localhost:8080";
+    [SerializeField] private string serverUrl = "ws://localhost:3000/ws";
     [SerializeField] private float reconnectDelay = 3f;
     public GameManager gameManager;
 
@@ -145,20 +149,27 @@ public class WebSocketManager : MonoBehaviour
                 return;
 
             if (!string.IsNullOrEmpty(payload.type) &&
-                payload.type.Equals("get_avatars", StringComparison.OrdinalIgnoreCase))
+                (payload.type.Equals("get_avatars", StringComparison.OrdinalIgnoreCase) ||
+                 payload.type.Equals("list_avatars", StringComparison.OrdinalIgnoreCase)))
             {
                 SendAvatarList();
                 return;
             }
 
             string targetName = !string.IsNullOrEmpty(payload.name) ? payload.name : payload.target;
-            string emote = !string.IsNullOrEmpty(payload.emote)
-                ? payload.emote
-                : (!string.IsNullOrEmpty(payload.action) ? payload.action : payload.command);
+            string emote = !string.IsNullOrEmpty(payload.actionId)
+                ? payload.actionId
+                : (!string.IsNullOrEmpty(payload.emote)
+                    ? payload.emote
+                    : (!string.IsNullOrEmpty(payload.action) ? payload.action : payload.command));
 
-            if (!string.IsNullOrEmpty(targetName) && !string.IsNullOrEmpty(emote))
+            bool hasTarget = !string.IsNullOrEmpty(payload.avatarId) ||
+                             !string.IsNullOrEmpty(payload.file) ||
+                             !string.IsNullOrEmpty(targetName);
+
+            if (hasTarget && !string.IsNullOrEmpty(emote))
             {
-                gameManager?.HandleEmote(targetName, emote);
+                gameManager?.HandleAvatarAction(payload.avatarId, payload.file, targetName, emote);
             }
         }
         catch (Exception ex)

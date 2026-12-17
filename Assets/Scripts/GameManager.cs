@@ -110,6 +110,8 @@ public class GameManager : MonoBehaviour
 
     private readonly Dictionary<string, long> _knownFileWriteTicks = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Avatar> _avatarDictionary = new Dictionary<string, Avatar>(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Avatar> _avatarById = new Dictionary<string, Avatar>(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Avatar> _avatarByFile = new Dictionary<string, Avatar>(StringComparer.OrdinalIgnoreCase);
     private readonly List<Avatar> _skiQueue = new List<Avatar>();
     private readonly HashSet<Avatar> _readyForSkiLift = new HashSet<Avatar>();
     private readonly List<GameObject> _activeCableCars = new List<GameObject>();
@@ -258,9 +260,13 @@ public class GameManager : MonoBehaviour
         if (file != null)
         {
             newAvatar.rend.material.mainTexture = LoadTexture(file);
-            string avatarName = Path.GetFileNameWithoutExtension(file).Split('_')[0];
+            string fileName = Path.GetFileName(file);
+            string avatarId = Path.GetFileNameWithoutExtension(file);
+            string avatarName = avatarId.Split('_')[0];
             newAvatar.nameTag.text = avatarName;
             newAvatar.avatarName = avatarName;
+            newAvatar.avatarId = avatarId;
+            newAvatar.avatarFileName = fileName;
         }
 
         if (newAvatar.nameTag != null)
@@ -274,6 +280,14 @@ public class GameManager : MonoBehaviour
         if (!string.IsNullOrEmpty(newAvatar.avatarName))
         {
             _avatarDictionary[newAvatar.avatarName] = newAvatar;
+        }
+        if (!string.IsNullOrEmpty(newAvatar.avatarId))
+        {
+            _avatarById[newAvatar.avatarId] = newAvatar;
+        }
+        if (!string.IsNullOrEmpty(newAvatar.avatarFileName))
+        {
+            _avatarByFile[newAvatar.avatarFileName] = newAvatar;
         }
 
         AssignToIdlePool(newAvatar, snapHiddenImmediately: spawnHiddenInCrowd);
@@ -384,6 +398,8 @@ public class GameManager : MonoBehaviour
         }
         avatars.Clear();
         _avatarDictionary.Clear();
+        _avatarById.Clear();
+        _avatarByFile.Clear();
         _skiQueue.Clear();
         _readyForSkiLift.Clear();
         CleanupCableCars();
@@ -415,6 +431,8 @@ public class GameManager : MonoBehaviour
         avatars.Clear();
         activeAvatars.Clear();
         _avatarDictionary.Clear();
+        _avatarById.Clear();
+        _avatarByFile.Clear();
         _knownFileWriteTicks.Clear();
         _skiQueue.Clear();
         _readyForSkiLift.Clear();
@@ -581,15 +599,39 @@ public class GameManager : MonoBehaviour
         return candidates[UnityEngine.Random.Range(0, candidates.Count)];
     }
 
-    public void HandleEmote(string name, string emote)
+    private bool TryResolveAvatar(string identifier, out Avatar avatar)
     {
-        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(emote))
+        avatar = null;
+        if (string.IsNullOrWhiteSpace(identifier))
+            return false;
+
+        string key = identifier.Trim();
+        if (_avatarById.TryGetValue(key, out avatar) && avatar != null)
+            return true;
+
+        string fileName = Path.GetFileName(key);
+        if (!string.IsNullOrEmpty(fileName) && _avatarByFile.TryGetValue(fileName, out avatar) && avatar != null)
+            return true;
+
+        string idNoExt = Path.GetFileNameWithoutExtension(key);
+        if (!string.IsNullOrEmpty(idNoExt) && _avatarById.TryGetValue(idNoExt, out avatar) && avatar != null)
+            return true;
+
+        if (_avatarDictionary.TryGetValue(key, out avatar) && avatar != null)
+            return true;
+
+        avatar = null;
+        return false;
+    }
+
+    public void HandleAvatarAction(string avatarId, string file, string name, string action)
+    {
+        if (string.IsNullOrWhiteSpace(action))
             return;
 
-        string targetName = name.Trim();
-        string command = emote.Trim();
-
-        if (targetName.Equals("all", StringComparison.OrdinalIgnoreCase) || targetName == "*")
+        string command = action.Trim();
+        if ((!string.IsNullOrWhiteSpace(name) && (name.Trim().Equals("all", StringComparison.OrdinalIgnoreCase) || name.Trim() == "*")) ||
+            (!string.IsNullOrWhiteSpace(avatarId) && (avatarId.Trim().Equals("all", StringComparison.OrdinalIgnoreCase) || avatarId.Trim() == "*")))
         {
             foreach (Avatar avatar in avatars)
             {
@@ -602,18 +644,33 @@ public class GameManager : MonoBehaviour
             return;
         }
 
-        if (_avatarDictionary.TryGetValue(targetName, out Avatar targetAvatar))
+        if (!TryResolveAvatar(avatarId, out Avatar targetAvatar) &&
+            !TryResolveAvatar(file, out targetAvatar) &&
+            !TryResolveAvatar(name, out targetAvatar))
         {
-            if (targetAvatar != null)
-            {
-                ActivateAvatarFromWebSocket(targetAvatar);
-                targetAvatar.PlayEmote(command);
-            }
+            // Flush folder watcher once in case the PNG arrived before the 2s poll interval.
+            TryAddExistingAvatars();
+        }
+
+        if (TryResolveAvatar(avatarId, out targetAvatar) ||
+            TryResolveAvatar(file, out targetAvatar) ||
+            TryResolveAvatar(name, out targetAvatar))
+        {
+            ActivateAvatarFromWebSocket(targetAvatar);
+            targetAvatar.PlayEmote(command);
         }
         else
         {
-            Debug.LogWarning("Avatar " + targetName + " not found in dictionary!");
+            Debug.LogWarning($"Avatar not found for id='{avatarId}', file='{file}', name='{name}'");
         }
+    }
+
+    public void HandleEmote(string name, string emote)
+    {
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(emote))
+            return;
+
+        HandleAvatarAction(name, name, name, emote);
     }
 
     private void EnsureIdleGroupContainers()
