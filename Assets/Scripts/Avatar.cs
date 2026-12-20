@@ -52,18 +52,18 @@ public class Avatar : MonoBehaviour
     [Tooltip("Maximum time in seconds spent moving toward a single wander target before picking a new one.")]
     [SerializeField] private float maxMoveTime = 10f;
 
-    [Header("Dance Settings")]
-    [Tooltip("Total duration (in seconds) of the dance skating behavior.")]
+    [Header("Campfire Dance Settings")]
+    [Tooltip("Total duration (in seconds) of the campfire dance behavior.")]
     [SerializeField] private float danceDuration = 10f;
 
-    [Tooltip("Movement speed multiplier while skating around the oval rink.")]
+    [Tooltip("Movement speed multiplier while dancing around the campfire.")]
     [SerializeField] private float danceMoveSpeedMultiplier = 0.85f;
 
-    [Tooltip("Viewport min (x, y) defining the ski rink area on the right where avatars dance.")]
-    [SerializeField] private Vector2 danceCenterViewportMin = new Vector2(0.69f, 0.08f);
+    [Tooltip("Viewport min (x, y) defining the campfire dance area on the center-left.")]
+    [SerializeField] private Vector2 danceCenterViewportMin = new Vector2(0.265f, 0.29f);
 
-    [Tooltip("Viewport max (x, y) defining the ski rink area on the right where avatars dance.")]
-    [SerializeField] private Vector2 danceCenterViewportMax = new Vector2(0.83f, 0.22f);
+    [Tooltip("Viewport max (x, y) defining the campfire dance area on the center-left.")]
+    [SerializeField] private Vector2 danceCenterViewportMax = new Vector2(0.385f, 0.405f);
 
     [Tooltip("Minimum time in seconds before a joint picks a new random dance angle.")]
     [SerializeField] private float jointRetargetMinInterval = 0.45f;
@@ -91,8 +91,8 @@ public class Avatar : MonoBehaviour
     [SerializeField] private int laughHopCount = 4;
 
     [Header("Open Gift Settings")]
-    [Tooltip("Viewport position (x, y) of the gift pile at the center of the screen.")]
-    [SerializeField] private Vector2 giftPileViewport = new Vector2(0.38f, 0.115f);
+    [Tooltip("Viewport position (x, y) of the gift pile beside the chalet on the right side of the screen.")]
+    [SerializeField] private Vector2 giftPileViewport = new Vector2(0.84f, 0.30f);
 
     [Tooltip("Size of the green-and-red gift box.")]
     [SerializeField] private float giftBoxSize = 0.42f;
@@ -121,6 +121,9 @@ public class Avatar : MonoBehaviour
 
     [Tooltip("Lateral carve amplitude during the ski descent.")]
     [SerializeField] private float skiCarveAmplitude = 0.8f;
+
+    [Tooltip("Viewport position (x, y) in front of the left ski rental house where the ski slope ends.")]
+    [SerializeField] private Vector2 skiSlopeEndViewport = new Vector2(0.125f, 0.33f);
 
     [Header("Soccer Ball Settings")]
     [SerializeField] private string ballTag = "SoccerBall";
@@ -787,8 +790,8 @@ public class Avatar : MonoBehaviour
         GameManager gm = GameManager.Instance;
         Vector3 houseGatherSpot = gm != null
             ? gm.GetSkiHouseGatherWorldPoint(originalY)
-            : GetAreaWaypoint(0.125f, 0.195f, new Vector3(-13.5f, originalY, 2.5f));
-        Vector3 houseExitGroundSpot = GetAreaWaypoint(0.19f, 0.17f, new Vector3(-10.0f, originalY, 2.2f));
+            : GetAreaWaypoint(0.115f, 0.40f, new Vector3(-13.5f, originalY, 5.6f));
+        Vector3 houseExitGroundSpot = GetAreaWaypoint(skiSlopeEndViewport.x, skiSlopeEndViewport.y, new Vector3(-12.5f, originalY, 4.4f));
 
         // If inside or right next to the ski rental house, walk cleanly out to the snow ground first.
         if (HasReachedFlatPoint(houseGatherSpot, 1.8f))
@@ -806,7 +809,7 @@ public class Avatar : MonoBehaviour
 
     private IEnumerator WalkDownMountainThenStartWebSocketRoutine(string nextNormalizedEmote)
     {
-        Vector3 slopeEndSpot = GetAreaWaypoint(0.19f, 0.17f, new Vector3(-10.0f, originalY, 2.2f));
+        Vector3 slopeEndSpot = GetAreaWaypoint(skiSlopeEndViewport.x, skiSlopeEndViewport.y, new Vector3(-12.5f, originalY, 4.4f));
         yield return StartCoroutine(WalkDownMountainToGroundRoutine(slopeEndSpot));
         yield return StartCoroutine(SettleInNeutralOnGroundRoutine());
         yield return StartCoroutine(ExecuteQueuedManualEmoteRoutine(nextNormalizedEmote));
@@ -826,12 +829,12 @@ public class Avatar : MonoBehaviour
         transform.localRotation = baseRotation;
         PlayAnimation("Walk");
 
-        // Build remaining downhill waypoints below the avatar's current height down to slopeEndSpot on the ground.
+        // Build remaining downhill waypoints below the avatar's current height down to slopeEndSpot in front of the left house.
         Vector3[] fullMidpoints = new Vector3[]
         {
-            GetDepthWaypoint(0.68f, 0.56f, 11.5f, new Vector3(7f, originalY + 5f, 11.5f)),
-            GetDepthWaypoint(0.52f, 0.34f, 9.0f, new Vector3(0.5f, originalY + 2.5f, 9.0f)),
-            GetDepthWaypoint(0.32f, 0.22f, 6.0f, new Vector3(-6f, originalY + 0.8f, 6.0f)),
+            GetDepthWaypoint(0.68f, 0.58f, 11.5f, new Vector3(7f, originalY + 5f, 11.5f)),
+            GetDepthWaypoint(0.48f, 0.44f, 9.0f, new Vector3(-1f, originalY + 2.8f, 9.0f)),
+            GetDepthWaypoint(0.28f, 0.36f, 6.5f, new Vector3(-8f, originalY + 1.0f, 6.5f)),
         };
 
         var walkPoints = new System.Collections.Generic.List<Vector3> { transform.position };
@@ -913,6 +916,9 @@ public class Avatar : MonoBehaviour
         switch (normalized)
         {
             case "dance":
+            case "campfire_dance":
+            case "campfiredance":
+            case "campfire":
             case "jump":
             case "bounce":
             case "figure_skating":
@@ -1370,8 +1376,8 @@ public class Avatar : MonoBehaviour
     private IEnumerator OpenGiftRoutine()
     {
         float targetVx = Mathf.Clamp(giftPileViewport.x + Random.Range(-0.025f, 0.025f), 0.05f, 0.95f);
-        float targetVy = Mathf.Clamp(giftPileViewport.y + Random.Range(-0.015f, 0.015f), 0.05f, 0.30f);
-        Vector3 giftSpot = GetAreaWaypoint(targetVx, targetVy, new Vector3(-2.5f, originalY, 1.0f));
+        float targetVy = Mathf.Clamp(giftPileViewport.y + Random.Range(-0.015f, 0.015f), 0.05f, 0.42f);
+        Vector3 giftSpot = GetAreaWaypoint(targetVx, targetVy, new Vector3(16.0f, originalY, 4.0f));
 
         // 1. Walk all the way to the pile of presents before opening anything.
         IEnumerator walkToGift = WalkToExactPointRoutine(giftSpot, 0.85f, 45f, defaultAgentSpeed);
@@ -1609,8 +1615,8 @@ public class Avatar : MonoBehaviour
 
         Vector3 houseGatherSpot = gm != null
             ? gm.GetSkiHouseGatherWorldPoint(originalY)
-            : GetAreaWaypoint(0.125f, 0.195f, new Vector3(-13.5f, originalY, 2.5f));
-        Vector3 slopeEndSpot = GetAreaWaypoint(0.19f, 0.17f, new Vector3(-10.0f, originalY, 2.2f));
+            : GetAreaWaypoint(0.115f, 0.40f, new Vector3(-13.5f, originalY, 5.6f));
+        Vector3 slopeEndSpot = GetAreaWaypoint(skiSlopeEndViewport.x, skiSlopeEndViewport.y, new Vector3(-12.5f, originalY, 4.4f));
 
         // 1. Walk all the way into the ski rental house gather coordinate before boarding.
         IEnumerator walkToHouse = WalkToExactPointRoutine(houseGatherSpot, 0.75f, 45f, defaultAgentSpeed);
@@ -1711,9 +1717,9 @@ public class Avatar : MonoBehaviour
         Vector3[] skiPath = new Vector3[]
         {
             transform.position,
-            GetDepthWaypoint(0.68f, 0.56f, 11.5f, new Vector3(7f, originalY + 5f, 11.5f)),
-            GetDepthWaypoint(0.52f, 0.34f, 9.0f, new Vector3(0.5f, originalY + 2.5f, 9.0f)),
-            GetDepthWaypoint(0.32f, 0.22f, 6.0f, new Vector3(-6f, originalY + 0.8f, 6.0f)),
+            GetDepthWaypoint(0.68f, 0.58f, 11.5f, new Vector3(7f, originalY + 5f, 11.5f)),
+            GetDepthWaypoint(0.48f, 0.44f, 9.0f, new Vector3(-1f, originalY + 2.8f, 9.0f)),
+            GetDepthWaypoint(0.28f, 0.36f, 6.5f, new Vector3(-8f, originalY + 1.0f, 6.5f)),
             slopeEndSpot
         };
 

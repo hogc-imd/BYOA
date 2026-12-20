@@ -44,7 +44,7 @@ public class GameManager : MonoBehaviour
     public Vector2 targetResolution = new Vector2(3480f, 768f);
     [Range(0f, 0.25f)] public float areaHorizontalMargin = 0.04f;
     [Range(0f, 0.5f)] public float areaBottomViewportY = 0.08f;
-    [Range(0.1f, 0.9f)] public float areaTopViewportY = 0.27f;
+    [Range(0.1f, 0.9f)] public float areaTopViewportY = 0.38f;
     public bool rebuildNavMeshOnStart = true;
 
     [Header("Reference Overlay")]
@@ -87,8 +87,8 @@ public class GameManager : MonoBehaviour
     [Tooltip("Forward pitch (degrees) tilting the cable car cabin toward the camera so avatars inside are clearly visible.")]
     [Range(0f, 45f)]
     public float cableCarFrontTilt = 30f;
-    [Tooltip("Exact viewport coordinate (x, y) inside the ski rental house where skiers gather before boarding the cable car.")]
-    public Vector2 skiQueueHeadViewport = new Vector2(0.125f, 0.195f);
+    [Tooltip("Exact viewport coordinate (x, y) inside the left ski rental house where skiers gather before boarding the cable car.")]
+    public Vector2 skiQueueHeadViewport = new Vector2(0.115f, 0.40f);
     [Tooltip("Viewport coordinate (x, y) where the cable car enters the overhead cable above the ski rental house.")]
     public Vector2 cableStartViewport = new Vector2(0.155f, 0.430f);
     [Tooltip("Viewport coordinate (x, y) of the middle ski lift support pole pulley along the cable.")]
@@ -107,8 +107,8 @@ public class GameManager : MonoBehaviour
     public int idleOutsideGroupSize = 10;
     [Tooltip("Interval in seconds between swapping one idleOutside group with idleCrowd.")]
     public float idleSwapInterval = 60f;
-    [Tooltip("Exact viewport coordinate (x, y) inside the ski rental house where idleCrowd avatars hide.")]
-    public Vector2 idleCrowdHideViewport = new Vector2(0.125f, 0.195f);
+    [Tooltip("Exact viewport coordinate (x, y) inside the left ski rental house where idleCrowd avatars hide.")]
+    public Vector2 idleCrowdHideViewport = new Vector2(0.115f, 0.40f);
 
     private readonly Dictionary<string, long> _knownFileWriteTicks = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Avatar> _avatarDictionary = new Dictionary<string, Avatar>(StringComparer.OrdinalIgnoreCase);
