@@ -102,7 +102,10 @@ public class Avatar3DRig : MonoBehaviour
         GameObject rootGo = new GameObject(ModelRootName);
         rootGo.transform.SetParent(transform, false);
         rootGo.transform.localPosition = Vector3.zero;
-        rootGo.transform.localRotation = Quaternion.identity;
+        Avatar3DAnimator anim3D = GetComponent<Avatar3DAnimator>();
+        float initialTilt = anim3D != null ? anim3D.cameraTiltDegrees : 35f;
+        // Face -Z (toward Main Camera) and tilt slightly back for the 2.5D camera angle in Edit Mode too
+        rootGo.transform.localRotation = Quaternion.Euler(initialTilt, 0f, 0f) * Quaternion.Euler(0f, 180f, 0f);
         rootGo.transform.localScale = Vector3.one;
         modelRoot = rootGo.transform;
 

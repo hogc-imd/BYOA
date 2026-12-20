@@ -50,7 +50,11 @@ public class Avatar3DJointCalibration
 [RequireComponent(typeof(Avatar3DRig))]
 public class Avatar3DAnimator : MonoBehaviour
 {
-    [Header("Facing Calibration")]
+    [Header("Facing & 2.5D Angle Calibration")]
+    [Tooltip("Tilts the 3D avatar back toward the overhead 43-deg camera so it appears almost eye-level with a subtle upward tilt (like the 2D avatars). 35 deg leaves ~8 deg of vertical perspective; 0 deg is strictly upright.")]
+    [Range(0f, 48f)]
+    public float cameraTiltDegrees = 35f;
+
     [Tooltip("Smooth turn speed (degrees/sec) when rotating toward walk direction or camera.")]
     [SerializeField] private float turnSpeedDegreesPerSec = 420f;
 
@@ -82,8 +86,11 @@ public class Avatar3DAnimator : MonoBehaviour
     private Vector3 _lastWorldPos;
     private Vector3 _smoothedVelocity;
     private float _currentYaw;
+    private float _currentTilt;
     private bool _yawInitialized;
     private float _randomPhaseOffset;
+    private Transform _nameTagCanvas;
+    private Transform _headTopBone;
 
     public Avatar3DAnimState CurrentState => _state;
 
@@ -105,6 +112,16 @@ public class Avatar3DAnimator : MonoBehaviour
 
         BindCalibrationBones();
         _lastWorldPos = transform.position;
+        _currentTilt = cameraTiltDegrees;
+        Canvas canvas = GetComponentInChildren<Canvas>(true);
+        if (canvas != null)
+        {
+            _nameTagCanvas = canvas.transform;
+        }
+        if (_rig != null)
+        {
+            _headTopBone = _rig.GetBone("mixamorig:HeadTop_End");
+        }
         SnapFaceCamera();
     }
 
@@ -132,7 +149,9 @@ public class Avatar3DAnimator : MonoBehaviour
         {
             _currentYaw = camYaw;
             _yawInitialized = true;
-            _rig.modelRoot.localRotation = Quaternion.Euler(0f, _currentYaw, 0f);
+            _currentTilt = (_state == Avatar3DAnimState.CableCar) ? 0f : cameraTiltDegrees;
+            _rig.modelRoot.localRotation = Quaternion.Euler(_currentTilt, 0f, 0f) * Quaternion.Euler(0f, _currentYaw, 0f);
+            UpdateNameTagPosition();
         }
     }
 
@@ -344,12 +363,31 @@ public class Avatar3DAnimator : MonoBehaviour
             Vector3 desiredPos = hipsCal.restLocalPos + new Vector3(0f, hipOffsetY, 0f);
             hipsCal.bone.localPosition = Vector3.Lerp(hipsCal.bone.localPosition, desiredPos, 1f - Mathf.Exp(-14f * dt));
         }
+
+        UpdateNameTagPosition();
+    }
+
+    private void UpdateNameTagPosition()
+    {
+        if (_nameTagCanvas == null || _rig == null || _rig.modelRoot == null)
+            return;
+
+        // Keep name tag cleanly positioned above the beanie at any cameraTiltDegrees setting
+        float tiltRad = _currentTilt * Mathf.Deg2Rad;
+        const float tagHeightAlongSpine = 3.08f;
+        Vector3 desiredLocalPos = new Vector3(0f, Mathf.Cos(tiltRad) * tagHeightAlongSpine, Mathf.Sin(tiltRad) * tagHeightAlongSpine);
+        _nameTagCanvas.localPosition = desiredLocalPos;
     }
 
     private void UpdateFacingOrientation(float horizontalSpeed, float dt)
     {
         if (_rig == null || _rig.modelRoot == null)
             return;
+
+        // In the cable car, GameManager already pitches the root transform forward by cableCarFrontTilt,
+        // so blend our extra tilt compensation to 0 to avoid double-tilting.
+        float targetTilt = (_state == Avatar3DAnimState.CableCar) ? 0f : cameraTiltDegrees;
+        _currentTilt = Mathf.MoveTowards(_currentTilt, targetTilt, 180f * dt);
 
         bool shouldFaceCamera =
             _forceFaceCamera ||
@@ -376,20 +414,21 @@ public class Avatar3DAnimator : MonoBehaviour
             }
         }
 
-        if (!hasTarget)
-            return;
-
-        if (!_yawInitialized)
+        if (hasTarget)
         {
-            _currentYaw = targetYaw;
-            _yawInitialized = true;
-        }
-        else
-        {
-            _currentYaw = Mathf.MoveTowardsAngle(_currentYaw, targetYaw, turnSpeedDegreesPerSec * dt);
+            if (!_yawInitialized)
+            {
+                _currentYaw = targetYaw;
+                _yawInitialized = true;
+            }
+            else
+            {
+                _currentYaw = Mathf.MoveTowardsAngle(_currentYaw, targetYaw, turnSpeedDegreesPerSec * dt);
+            }
         }
 
-        _rig.modelRoot.localRotation = Quaternion.Euler(0f, _currentYaw, 0f);
+        // First spin the 3D avatar around its own spine (Y yaw), then tilt its plane back toward the 43-deg camera (X pitch)
+        _rig.modelRoot.localRotation = Quaternion.Euler(_currentTilt, 0f, 0f) * Quaternion.Euler(0f, _currentYaw, 0f);
     }
 
     private bool TryGetCameraFacingYaw(out float localYaw)
