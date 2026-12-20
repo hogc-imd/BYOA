@@ -152,6 +152,8 @@ public class Avatar : MonoBehaviour
     public string avatarFileName;
 
     [NonSerialized] public NavMeshAgent agent;
+    [NonSerialized] public Avatar3DRig rig3D;
+    [NonSerialized] public Avatar3DAnimator avatar3D;
     [NonSerialized] public float originalY;
     [NonSerialized] public Vector3 homePosition;
     [NonSerialized] public bool isCarryingBall = false;
@@ -160,6 +162,7 @@ public class Avatar : MonoBehaviour
     [NonSerialized] public float lastWebSocketCommandTime = -999f;
     [NonSerialized] public bool isHiddenInCrowd;
 
+    public bool Is3DAvatar => avatar3D != null || rig3D != null;
     public bool IsPerformingBehavior => isPerformingBehavior || activeBehaviorCoroutine != null;
     public bool IsOutsideVisible => gameObject.activeInHierarchy && !isHiddenInCrowd && crowdState != AvatarCrowdState.IdleCrowd;
 
@@ -211,6 +214,17 @@ public class Avatar : MonoBehaviour
     void Awake()
     {
         agent = GetComponent<NavMeshAgent>();
+        rig3D = GetComponent<Avatar3DRig>();
+        avatar3D = GetComponent<Avatar3DAnimator>();
+        if (rig3D != null)
+        {
+            rig3D.EnsureRigBuilt();
+            if (rend == null)
+            {
+                rend = rig3D.skinnedRenderer;
+            }
+        }
+
         originalY = transform.position.y;
         homePosition = transform.position;
         baseRotation = transform.localRotation;
@@ -405,7 +419,14 @@ public class Avatar : MonoBehaviour
 
         transform.position = new Vector3(exactHidePoint.x, originalY, exactHidePoint.z);
         transform.localRotation = baseRotation;
-        PlayAnimation("Idle");
+        if (avatar3D != null)
+        {
+            avatar3D.SetState(Avatar3DAnimState.Sleep, forceFaceCamera: true);
+        }
+        else
+        {
+            PlayAnimation("Idle");
+        }
         StartSleepZzz();
     }
 
@@ -442,10 +463,7 @@ public class Avatar : MonoBehaviour
 
         while (enabled && gameObject.activeInHierarchy && isHiddenInCrowd && crowdState == AvatarCrowdState.IdleCrowd)
         {
-            Transform rig = animator != null ? animator.transform : transform;
-            Vector3 planeNormal = animator != null ? rig.right : Vector3.back;
-            Vector3 avatarUp = animator != null ? rig.up : Vector3.up;
-            Vector3 avatarRight = animator != null ? rig.forward : Vector3.right;
+            GetBillboardPropBasis(out Vector3 planeNormal, out Vector3 avatarUp, out Vector3 avatarRight);
 
             Vector3 spawnPos = (headTopBone != null ? headTopBone.position : transform.position + Vector3.up * 1.1f)
                 + avatarUp * 0.08f
@@ -706,6 +724,11 @@ public class Avatar : MonoBehaviour
         UnequipSkiGear();
         CleanupMusicNotes();
 
+        if (avatar3D != null)
+        {
+            avatar3D.SetState(Avatar3DAnimState.Idle, forceFaceCamera: false);
+        }
+
         transform.localRotation = baseRotation;
         if (agent != null)
         {
@@ -735,6 +758,10 @@ public class Avatar : MonoBehaviour
 
     void LateUpdate()
     {
+        // 3D avatars use Avatar3DAnimator for calibrated 3D joint motion instead of flat 2D plane rotation.
+        if (avatar3D != null)
+            return;
+
         if (!isDancing && danceBlendWeight <= 0.001f)
             return;
 
@@ -781,7 +808,9 @@ public class Avatar : MonoBehaviour
     private void CacheDanceJoints()
     {
         danceJoints.Clear();
-        Transform rigRoot = animator != null ? animator.transform : transform;
+        Transform rigRoot = (rig3D != null && rig3D.modelRoot != null)
+            ? rig3D.modelRoot
+            : (animator != null ? animator.transform : transform);
         Transform[] bones = rigRoot.GetComponentsInChildren<Transform>(false);
 
         for (int i = 0; i < bones.Length; i++)
@@ -900,7 +929,10 @@ public class Avatar : MonoBehaviour
         {
             agent.speed = skateSpeed;
             agent.isStopped = false;
-            PlayAnimation("Walk");
+            if (avatar3D != null)
+                avatar3D.SetState(Avatar3DAnimState.Dance, forceFaceCamera: false);
+            else
+                PlayAnimation("Walk");
         }
 
         float nextNoteTime = 0.25f;
@@ -916,7 +948,10 @@ public class Avatar : MonoBehaviour
                 Vector3 nextTrackPoint = GetRinkOrbitPoint(orbitAngle + orbitDirection * 0.45f);
                 agent.isStopped = false;
                 agent.SetDestination(nextTrackPoint);
-                PlayAnimation("Walk");
+                if (avatar3D != null)
+                    avatar3D.SetState(Avatar3DAnimState.Dance, forceFaceCamera: false);
+                else
+                    PlayAnimation("Walk");
             }
 
             if (isDancing && elapsed >= nextNoteTime)
@@ -943,10 +978,7 @@ public class Avatar : MonoBehaviour
 
     private void EmitDanceMusicNote(int colorIndex)
     {
-        Transform rig = animator != null ? animator.transform : transform;
-        Vector3 planeNormal = animator != null ? rig.right : Vector3.back;
-        Vector3 avatarUp = animator != null ? rig.up : Vector3.up;
-        Vector3 avatarRight = animator != null ? rig.forward : Vector3.right;
+        GetBillboardPropBasis(out Vector3 planeNormal, out Vector3 avatarUp, out Vector3 avatarRight);
 
         Vector3 spawnPos = (headTopBone != null ? headTopBone.position : transform.position + Vector3.up * 1.15f)
             + avatarUp * 0.12f
@@ -1060,7 +1092,14 @@ public class Avatar : MonoBehaviour
             agent.isStopped = true;
             agent.ResetPath();
         }
-        PlayAnimation("Idle");
+        if (avatar3D != null)
+        {
+            avatar3D.SetState(Avatar3DAnimState.OpenGift, forceFaceCamera: true);
+        }
+        else
+        {
+            PlayAnimation("Idle");
+        }
 
         // 2. Hold present (2s), shake (1s), then open lid and emit sparkles right in front of the avatar.
         if (hipsBone == null)
@@ -1068,9 +1107,7 @@ public class Avatar : MonoBehaviour
             CacheDanceJoints();
         }
 
-        Transform rig = animator != null ? animator.transform : transform;
-        Vector3 avatarUp = animator != null ? rig.up : Vector3.up;
-        Vector3 planeNormal = animator != null ? rig.right : Vector3.back;
+        GetAvatarBodyBasis(out Vector3 planeNormal, out Vector3 avatarUp, out _);
         Vector3 bodyCenter = hipsBone != null ? hipsBone.position : (transform.position + avatarUp * 0.55f);
         Vector3 holdDir = Camera.main != null
             ? (Camera.main.transform.position - bodyCenter).normalized
@@ -1119,7 +1156,14 @@ public class Avatar : MonoBehaviour
             agent.isStopped = true;
             agent.ResetPath();
         }
-        PlayAnimation("Idle");
+        if (avatar3D != null)
+        {
+            avatar3D.SetState(Avatar3DAnimState.ThrowSnowball, forceFaceCamera: true);
+        }
+        else
+        {
+            PlayAnimation("Idle");
+        }
 
         Transform targetTransform = GameManager.Instance != null
             ? GameManager.Instance.GetRandomOtherAvatarTransform(this)
@@ -1227,7 +1271,14 @@ public class Avatar : MonoBehaviour
         {
             agent.enabled = false;
         }
-        PlayAnimation("Idle");
+        if (avatar3D != null)
+        {
+            avatar3D.SetState(Avatar3DAnimState.CableCar, forceFaceCamera: true);
+        }
+        else
+        {
+            PlayAnimation("Idle");
+        }
     }
 
     public void SetCableCarPose(Vector3 worldPos, Quaternion cabinTilt)
@@ -1334,6 +1385,10 @@ public class Avatar : MonoBehaviour
         yield return new WaitForSeconds(0.2f);
 
         // Equip skiing sunglasses and ski poles before skiing down the slope.
+        if (avatar3D != null)
+        {
+            avatar3D.SetState(Avatar3DAnimState.Ski, forceFaceCamera: false);
+        }
         EquipSkiGear();
 
         // 4. Ski down from the top of the slope to in front of the ski rental house (3s to 7s).
@@ -1383,12 +1438,10 @@ public class Avatar : MonoBehaviour
             CacheDanceJoints();
         }
 
-        Transform rig = animator != null ? animator.transform : transform;
-        Vector3 planeNormal = animator != null ? rig.right : Vector3.back;
-        Vector3 avatarUp = animator != null ? rig.up : Vector3.up;
-        Vector3 avatarRight = animator != null ? rig.forward : Vector3.right;
+        GetAvatarBodyBasis(out Vector3 planeNormal, out Vector3 avatarUp, out Vector3 avatarRight);
+        float goggleForwardOffset = Is3DAvatar ? 0.27f : 0.08f;
 
-        GameObject sunglasses = AvatarPropsHelper.CreateSkiSunglasses(headBone, headTopBone, planeNormal, avatarUp);
+        GameObject sunglasses = AvatarPropsHelper.CreateSkiSunglasses(headBone, headTopBone, planeNormal, avatarUp, goggleForwardOffset);
         if (sunglasses != null)
         {
             activeSkiGear.Add(sunglasses);
@@ -1701,8 +1754,52 @@ public class Avatar : MonoBehaviour
         return false;
     }
 
-    private void PlayAnimation(string stateName)
+    private void GetAvatarBodyBasis(out Vector3 forward, out Vector3 up, out Vector3 right)
     {
+        if (avatar3D != null)
+        {
+            forward = avatar3D.GetAvatarForward();
+            up = avatar3D.GetAvatarUp();
+            right = avatar3D.GetAvatarRight();
+            return;
+        }
+
+        Transform rig = animator != null ? animator.transform : transform;
+        forward = animator != null ? rig.right : Vector3.back;
+        up = animator != null ? rig.up : Vector3.up;
+        right = animator != null ? rig.forward : Vector3.right;
+    }
+
+    private void GetBillboardPropBasis(out Vector3 faceCameraDir, out Vector3 up, out Vector3 right)
+    {
+        if (Is3DAvatar && Camera.main != null)
+        {
+            Vector3 toCam = Camera.main.transform.position - transform.position;
+            toCam.y = 0f;
+            faceCameraDir = toCam.sqrMagnitude > 0.0001f ? toCam.normalized : Vector3.back;
+            up = Vector3.up;
+            right = Vector3.Cross(up, faceCameraDir).normalized;
+            return;
+        }
+
+        GetAvatarBodyBasis(out faceCameraDir, out up, out right);
+    }
+
+    public void PlayAnimation(string stateName)
+    {
+        if (avatar3D != null)
+        {
+            if (string.Equals(stateName, "Walk", StringComparison.OrdinalIgnoreCase))
+            {
+                avatar3D.SetState(Avatar3DAnimState.Walk, forceFaceCamera: false);
+            }
+            else
+            {
+                avatar3D.SetState(Avatar3DAnimState.Idle, forceFaceCamera: true);
+            }
+            return;
+        }
+
         if (animator != null && animator.isActiveAndEnabled)
         {
             animator.Play(stateName);

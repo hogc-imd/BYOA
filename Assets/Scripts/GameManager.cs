@@ -25,6 +25,8 @@ public class GameManager : MonoBehaviour
     public GameObject goalB;
     [FormerlySerializedAs("PlayerPrefab")]
     public GameObject AvatarPrefab;
+    [Tooltip("Optional stylized 3D full-body avatar prefab (press B in Play Mode or use Context Menu to spawn alongside 2D avatars).")]
+    public GameObject Avatar3DPrefab;
     public GameObject ConfettiPrefab;
     public Transform confettiSpawnPos;
     public Animator goalAnim;
@@ -188,6 +190,10 @@ public class GameManager : MonoBehaviour
         {
             TryAddExistingAvatars();
         }
+        if (Input.GetKeyDown(KeyCode.B))
+        {
+            Spawn3DAvatar();
+        }
     }
 
     public void GoalScored()
@@ -206,7 +212,7 @@ public class GameManager : MonoBehaviour
         for (int i = 0; i < avatars.Count; i++)
         {
             avatars[i].agent.enabled = false;
-            avatars[i].animator.Play("Idle");
+            avatars[i].PlayAnimation("Idle");
             avatars[i].isCarryingBall = false;
         }
         if (soccerBall != null)
@@ -259,11 +265,17 @@ public class GameManager : MonoBehaviour
 
         if (file != null)
         {
-            newAvatar.rend.material.mainTexture = LoadTexture(file);
+            if (!newAvatar.Is3DAvatar && newAvatar.rend != null)
+            {
+                newAvatar.rend.material.mainTexture = LoadTexture(file);
+            }
             string fileName = Path.GetFileName(file);
             string avatarId = Path.GetFileNameWithoutExtension(file);
             string avatarName = avatarId.Split('_')[0];
-            newAvatar.nameTag.text = avatarName;
+            if (newAvatar.nameTag != null)
+            {
+                newAvatar.nameTag.text = avatarName;
+            }
             newAvatar.avatarName = avatarName;
             newAvatar.avatarId = avatarId;
             newAvatar.avatarFileName = fileName;
@@ -474,7 +486,10 @@ public class GameManager : MonoBehaviour
                 string updatedName = Path.GetFileNameWithoutExtension(file).Split('_')[0];
                 if (_avatarDictionary.TryGetValue(updatedName, out Avatar existingAvatar) && existingAvatar != null)
                 {
-                    existingAvatar.rend.material.mainTexture = LoadTexture(file);
+                    if (!existingAvatar.Is3DAvatar && existingAvatar.rend != null)
+                    {
+                        existingAvatar.rend.material.mainTexture = LoadTexture(file);
+                    }
                 }
                 continue;
             }
@@ -564,6 +579,42 @@ public class GameManager : MonoBehaviour
     public void SpawnAvatarFromEditor()
     {
         SpawnAvatar();
+    }
+
+    [ContextMenu("Spawn 3D Avatar")]
+    public void Spawn3DAvatar(string displayName = "AVATAR 3D")
+    {
+        GameObject prefab = Avatar3DPrefab != null ? Avatar3DPrefab : Resources.Load<GameObject>("Avatar3D/Avatar3D");
+        if (prefab == null)
+        {
+            Debug.LogWarning("Avatar3DPrefab is not assigned on GameManager and Resources/Avatar3D/Avatar3D was not found!");
+            return;
+        }
+
+        Vector3 spawnPosition = GetSpawnPosition(avatars.Count, out Team team, out PlayerRole role);
+        GameObject newAvatarObj = Instantiate(prefab, spawnPosition, Quaternion.identity);
+        Avatar newAvatar = newAvatarObj.GetComponent<Avatar>();
+        if (newAvatar == null)
+            return;
+
+        avatars.Add(newAvatar);
+        newAvatar.team = team;
+        newAvatar.role = role;
+        newAvatar.avatarName = displayName;
+        newAvatar.avatarId = displayName + "_" + avatars.Count;
+        if (newAvatar.nameTag != null)
+        {
+            newAvatar.nameTag.text = displayName;
+            newAvatar.nameTag.color = Color.black;
+        }
+        newAvatar.ConfigureNameTagStyle();
+        newAvatar.originalY = newAvatarObj.transform.position.y;
+
+        _avatarDictionary[newAvatar.avatarName] = newAvatar;
+        _avatarById[newAvatar.avatarId] = newAvatar;
+
+        AssignToIdlePool(newAvatar, snapHiddenImmediately: false);
+        OnAvatarsChanged?.Invoke();
     }
 
     [ContextMenu("Spawn All")]

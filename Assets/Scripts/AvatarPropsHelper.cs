@@ -113,7 +113,8 @@ public static class AvatarPropsHelper
         Transform headBone,
         Transform headTopBone,
         Vector3 planeNormal,
-        Vector3 avatarUp)
+        Vector3 avatarUp,
+        float forwardOffset = 0.08f)
     {
         if (headBone == null)
             return null;
@@ -130,7 +131,7 @@ public static class AvatarPropsHelper
             : headBone.position + avatarUp * (headSpan * 0.44f);
 
         GameObject root = new GameObject("SkiSunglasses");
-        root.transform.position = eyeCenter + planeNormal.normalized * 0.08f;
+        root.transform.position = eyeCenter + planeNormal.normalized * forwardOffset;
         root.transform.rotation = Quaternion.LookRotation(planeNormal.normalized, avatarUp.normalized);
 
         float width = headSpan * 0.72f;
