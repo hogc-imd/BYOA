@@ -31,6 +31,7 @@ Shader "BYOA/StylizedClay3D"
             #pragma multi_compile_fwdbase
             #include "UnityCG.cginc"
             #include "Lighting.cginc"
+            #include "AutoLight.cginc"
 
             struct appdata
             {
@@ -44,6 +45,7 @@ Shader "BYOA/StylizedClay3D"
                 float4 pos      : SV_POSITION;
                 float3 worldN   : TEXCOORD0;
                 float3 worldPos : TEXCOORD1;
+                SHADOW_COORDS(2)
                 float4 color    : COLOR;
             };
 
@@ -64,6 +66,7 @@ Shader "BYOA/StylizedClay3D"
                 o.worldN = UnityObjectToWorldNormal(v.normal);
                 o.worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
                 o.color = v.color;
+                TRANSFER_SHADOW(o);
                 return o;
             }
 
@@ -82,9 +85,13 @@ Shader "BYOA/StylizedClay3D"
                 float wrapStudio = saturate((dot(N, studioL) + _WrapAmount) / (1.0 + _WrapAmount));
                 float wrapFill = saturate((dot(N, fillL) + 0.45) / 1.45);
 
-                float keyFactor = lerp(wrapStudio, wrapScene, 0.45);
+                // Soft real-time self-shadow attenuation (keeps warm clay feel instead of harsh black shadows)
+                float rawShadow = SHADOW_ATTENUATION(i);
+                float softShadow = lerp(0.72, 1.0, rawShadow);
+
+                float keyFactor = lerp(wrapStudio, wrapScene, 0.45) * softShadow;
                 float hemi = saturate(N.y * 0.5 + 0.5);
-                float3 hemiCol = lerp(float3(0.86, 0.84, 0.92), float3(1.0, 0.99, 0.97), hemi);
+                float3 hemiCol = lerp(float3(0.84, 0.83, 0.92), float3(1.0, 0.99, 0.97), hemi);
 
                 float3 albedo = i.color.rgb * _Color.rgb;
                 float3 diffuse = albedo * (_AmbientStrength * hemiCol + _KeyStrength * keyFactor + 0.16 * wrapFill);

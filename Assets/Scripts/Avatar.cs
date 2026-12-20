@@ -214,6 +214,17 @@ public class Avatar : MonoBehaviour
 
     public bool IsWaitingInCableCar => isSkiingActive && inCableCarCabin;
     public bool IsReturningForSwap => isReturningForSwap;
+    public bool IsHiddenInHouse => isHiddenInCrowd || (isSkiingActive && !skiLiftBoarded && !inCableCarCabin && (agent == null || !agent.enabled));
+    public float CurrentJumpHeight => (agent != null && agent.enabled) ? Mathf.Max(0f, agent.baseOffset - baseAgentOffset) : 0f;
+
+    public float GetGroundSurfaceY()
+    {
+        if (agent != null && agent.enabled)
+        {
+            return transform.position.y - agent.baseOffset;
+        }
+        return transform.position.y;
+    }
     private float danceBlendWeight;
     private readonly System.Collections.Generic.List<DanceJoint> danceJoints = new System.Collections.Generic.List<DanceJoint>();
 
@@ -244,6 +255,11 @@ public class Avatar : MonoBehaviour
         }
 
         CacheDanceJoints();
+
+        if (GetComponent<AvatarGroundShadow>() == null)
+        {
+            gameObject.AddComponent<AvatarGroundShadow>();
+        }
     }
 
     public void RefreshRigReferences()
