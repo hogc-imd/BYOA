@@ -65,7 +65,7 @@ public class Avatar3DAnimator : MonoBehaviour
     [SerializeField] private float stopToFaceCameraDelay = 0.14f;
 
     [Header("Walk Cycle Calibration")]
-    [SerializeField] private float walkCycleSpeed = 5.4f;
+    [SerializeField] private float walkCycleSpeed = 6.2f;
     [SerializeField] private float walkStrideLegAngle = 32f;
     [SerializeField] private float walkKneeBendAngle = 36f;
     [SerializeField] private float walkArmSwingAngle = 28f;

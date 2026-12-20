@@ -183,7 +183,7 @@ public class Avatar : MonoBehaviour
     }
 
     private float baseAgentOffset;
-    private float defaultAgentSpeed = 2f;
+    private float defaultAgentSpeed = 2.4f;
     private Quaternion baseRotation;
     private Coroutine wanderCoroutine;
     private Coroutine activeBehaviorCoroutine;
@@ -213,6 +213,7 @@ public class Avatar : MonoBehaviour
     private float skiLiftLaunchDelay;
 
     public bool IsWaitingInCableCar => isSkiingActive && inCableCarCabin;
+    public bool IsSkiingOnSlope => isSkiingActive && skiLiftBoarded && !inCableCarCabin;
     public bool IsReturningForSwap => isReturningForSwap;
     public bool IsHiddenInHouse => isHiddenInCrowd || (isSkiingActive && !skiLiftBoarded && !inCableCarCabin && (agent == null || !agent.enabled));
     public float CurrentJumpHeight => (agent != null && agent.enabled) ? Mathf.Max(0f, agent.baseOffset - baseAgentOffset) : 0f;
@@ -259,6 +260,10 @@ public class Avatar : MonoBehaviour
         if (GetComponent<AvatarGroundShadow>() == null)
         {
             gameObject.AddComponent<AvatarGroundShadow>();
+        }
+        if (GetComponent<AvatarFootprints>() == null)
+        {
+            gameObject.AddComponent<AvatarFootprints>();
         }
     }
 
