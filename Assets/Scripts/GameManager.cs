@@ -635,7 +635,7 @@ public class GameManager : MonoBehaviour
         {
             foreach (Avatar avatar in avatars)
             {
-                if (avatar != null)
+                if (avatar != null && !avatar.IsPerformingBehavior)
                 {
                     ActivateAvatarFromWebSocket(avatar);
                     avatar.PlayEmote(command);
@@ -656,6 +656,11 @@ public class GameManager : MonoBehaviour
             TryResolveAvatar(file, out targetAvatar) ||
             TryResolveAvatar(name, out targetAvatar))
         {
+            // Ignore any WebSocket input while this avatar is already performing an action;
+            // sleeping IdleCrowd avatars have IsPerformingBehavior == false and wake up cleanly.
+            if (targetAvatar.IsPerformingBehavior)
+                return;
+
             ActivateAvatarFromWebSocket(targetAvatar);
             targetAvatar.PlayEmote(command);
         }

@@ -160,7 +160,7 @@ public class Avatar : MonoBehaviour
     [NonSerialized] public float lastWebSocketCommandTime = -999f;
     [NonSerialized] public bool isHiddenInCrowd;
 
-    public bool IsPerformingBehavior => isPerformingBehavior;
+    public bool IsPerformingBehavior => isPerformingBehavior || activeBehaviorCoroutine != null;
     public bool IsOutsideVisible => gameObject.activeInHierarchy && !isHiddenInCrowd && crowdState != AvatarCrowdState.IdleCrowd;
 
     private static Material _sharedNameTagMaterial;
@@ -333,26 +333,27 @@ public class Avatar : MonoBehaviour
 
     public void EnterIdleCrowd(Vector3 exactHidePoint, bool snapImmediately = false)
     {
-        if (activeBehaviorCoroutine != null)
-        {
-            StopCoroutine(activeBehaviorCoroutine);
-            activeBehaviorCoroutine = null;
-        }
-
-        CleanupBehaviorState();
-        isPerformingBehavior = false;
         isReturningForSwap = false;
-
         crowdState = AvatarCrowdState.IdleCrowd;
         idleOutsideGroupIndex = -1;
         StopHideCoroutine();
 
         if (snapImmediately)
         {
+            if (activeBehaviorCoroutine != null)
+            {
+                StopCoroutine(activeBehaviorCoroutine);
+                activeBehaviorCoroutine = null;
+            }
+
+            CleanupBehaviorState();
+            isPerformingBehavior = false;
             ParkAtExactHidePoint(exactHidePoint);
         }
         else
         {
+            // Do not interrupt any currently playing action; MoveToIdleCrowdSpotRoutine waits
+            // until the action finishes before walking back to the ski rental house.
             hideInCrowdCoroutine = StartCoroutine(MoveToIdleCrowdSpotRoutine(exactHidePoint));
         }
     }
@@ -472,22 +473,23 @@ public class Avatar : MonoBehaviour
         sleepZzzCoroutine = null;
     }
 
-    private IEnumerator ReturnToHouseAndSwapRoutine(int swapGroupIndex, Vector3 exactHidePoint)
+    private IEnumerator WaitAndWalkToHouseRoutine(Vector3 exactHidePoint, Func<bool> shouldContinue)
     {
-        // Wait cleanly until any currently running behavior finishes before walking back to the house.
-        while (isReturningForSwap && enabled && gameObject.activeInHierarchy &&
-               (isPerformingBehavior || activeBehaviorCoroutine != null))
+        while (shouldContinue() && enabled && gameObject.activeInHierarchy && IsPerformingBehavior)
         {
             yield return new WaitForSeconds(0.15f);
         }
 
-        if (!isReturningForSwap || crowdState != AvatarCrowdState.IdleOutside)
-        {
-            hideInCrowdCoroutine = null;
+        if (!shouldContinue())
             yield break;
-        }
 
-        yield return StartCoroutine(WalkTowardExactPoint(exactHidePoint, () => isReturningForSwap));
+        EnsureOutOfHideSpot();
+        yield return StartCoroutine(WalkToExactPointRoutine(exactHidePoint, 0.70f, 45f, defaultAgentSpeed, shouldContinue));
+    }
+
+    private IEnumerator ReturnToHouseAndSwapRoutine(int swapGroupIndex, Vector3 exactHidePoint)
+    {
+        yield return StartCoroutine(WaitAndWalkToHouseRoutine(exactHidePoint, () => isReturningForSwap));
 
         hideInCrowdCoroutine = null;
 
@@ -508,7 +510,7 @@ public class Avatar : MonoBehaviour
 
     private IEnumerator MoveToIdleCrowdSpotRoutine(Vector3 exactHidePoint)
     {
-        yield return StartCoroutine(WalkTowardExactPoint(exactHidePoint, () => crowdState == AvatarCrowdState.IdleCrowd));
+        yield return StartCoroutine(WaitAndWalkToHouseRoutine(exactHidePoint, () => crowdState == AvatarCrowdState.IdleCrowd));
 
         if (crowdState == AvatarCrowdState.IdleCrowd)
         {
@@ -516,56 +518,6 @@ public class Avatar : MonoBehaviour
         }
 
         hideInCrowdCoroutine = null;
-    }
-
-    private IEnumerator WalkTowardExactPoint(Vector3 exactHidePoint, Func<bool> shouldContinue)
-    {
-        EnsureOutOfHideSpot();
-
-        if (agent != null)
-        {
-            if (!agent.enabled)
-            {
-                agent.enabled = true;
-            }
-
-            if (!agent.isOnNavMesh && NavMesh.SamplePosition(transform.position, out NavMeshHit navHit, 10f, NavMesh.AllAreas))
-            {
-                agent.Warp(navHit.position);
-            }
-
-            if (agent.isOnNavMesh)
-            {
-                agent.speed = defaultAgentSpeed;
-                agent.isStopped = false;
-                agent.SetDestination(exactHidePoint);
-                PlayAnimation("Walk");
-            }
-        }
-
-        float elapsed = 0f;
-        const float maxWalkTime = 15f;
-
-        while (shouldContinue() && elapsed < maxWalkTime)
-        {
-            float flatDist = Vector2.Distance(
-                new Vector2(transform.position.x, transform.position.z),
-                new Vector2(exactHidePoint.x, exactHidePoint.z));
-
-            if (flatDist <= 0.65f)
-            {
-                break;
-            }
-
-            if (agent != null && agent.enabled && agent.isOnNavMesh &&
-                !agent.pathPending && agent.remainingDistance <= Mathf.Max(agent.stoppingDistance, 0.55f))
-            {
-                break;
-            }
-
-            elapsed += 0.1f;
-            yield return new WaitForSeconds(0.1f);
-        }
     }
 
     private void StartRandomBehaviorLoop()
@@ -653,7 +605,7 @@ public class Avatar : MonoBehaviour
 
     public void PlayEmote(string emote)
     {
-        if (string.IsNullOrWhiteSpace(emote))
+        if (string.IsNullOrWhiteSpace(emote) || IsPerformingBehavior)
             return;
 
         string normalized = emote.Trim().ToLowerInvariant().Replace(' ', '_').Replace('-', '_');
@@ -700,18 +652,18 @@ public class Avatar : MonoBehaviour
 
     public void TriggerDance()
     {
+        if (IsPerformingBehavior)
+            return;
+
         StartExclusiveBehavior(DanceRoutine());
     }
 
     private void StartExclusiveBehavior(IEnumerator routine)
     {
-        if (activeBehaviorCoroutine != null)
-        {
-            StopCoroutine(activeBehaviorCoroutine);
-            activeBehaviorCoroutine = null;
-        }
+        // Prevent actions from stacking; ignore any trigger until the active behavior completes.
+        if (IsPerformingBehavior)
+            return;
 
-        CleanupBehaviorState();
         isPerformingBehavior = true;
         activeBehaviorCoroutine = StartCoroutine(RunExclusiveBehavior(routine));
     }
@@ -1554,7 +1506,8 @@ public class Avatar : MonoBehaviour
         Vector3 destination,
         float arrivalDistance,
         float maxTimeout,
-        float speed)
+        float speed,
+        Func<bool> shouldContinue = null)
     {
         if (agent != null)
         {
@@ -1577,6 +1530,7 @@ public class Avatar : MonoBehaviour
 
         float walkElapsed = 0f;
         while (enabled && gameObject.activeInHierarchy &&
+               (shouldContinue == null || shouldContinue()) &&
                !HasReachedFlatPoint(destination, arrivalDistance) &&
                walkElapsed < maxTimeout)
         {
