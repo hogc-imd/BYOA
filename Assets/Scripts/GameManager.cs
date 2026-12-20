@@ -243,9 +243,18 @@ public class GameManager : MonoBehaviour
 
     public void SpawnAvatar(string file = null)
     {
-        if (AvatarPrefab == null)
+        bool is3DFile = !string.IsNullOrEmpty(file) &&
+                        file.EndsWith(".av3d", StringComparison.OrdinalIgnoreCase);
+
+        GameObject prefabToSpawn = is3DFile
+            ? (Avatar3DPrefab != null ? Avatar3DPrefab : Resources.Load<GameObject>("Avatar3D/Avatar3D"))
+            : AvatarPrefab;
+
+        if (prefabToSpawn == null)
         {
-            Debug.LogWarning("AvatarPrefab is not assigned on GameManager!");
+            Debug.LogWarning(is3DFile
+                ? "Avatar3DPrefab is not assigned on GameManager and Resources/Avatar3D/Avatar3D was not found!"
+                : "AvatarPrefab is not assigned on GameManager!");
             return;
         }
 
@@ -256,7 +265,7 @@ public class GameManager : MonoBehaviour
             spawnPosition = GetIdleCrowdHideWorldPoint(spawnPosition.y);
         }
 
-        GameObject newAvatarObj = Instantiate(AvatarPrefab, spawnPosition, Quaternion.identity);
+        GameObject newAvatarObj = Instantiate(prefabToSpawn, spawnPosition, Quaternion.identity);
         Avatar newAvatar = newAvatarObj.GetComponent<Avatar>();
         avatars.Add(newAvatar);
 
@@ -265,7 +274,14 @@ public class GameManager : MonoBehaviour
 
         if (file != null)
         {
-            if (!newAvatar.Is3DAvatar && newAvatar.rend != null)
+            if (is3DFile)
+            {
+                if (newAvatar.rig3D != null && newAvatar.rig3D.LoadFromFile(file))
+                {
+                    newAvatar.RefreshRigReferences();
+                }
+            }
+            else if (!newAvatar.Is3DAvatar && newAvatar.rend != null)
             {
                 newAvatar.rend.material.mainTexture = LoadTexture(file);
             }
@@ -463,6 +479,11 @@ public class GameManager : MonoBehaviour
         }
     }
 
+    public void TriggerImmediateFolderScan()
+    {
+        TryAddExistingAvatars();
+    }
+
     void TryAddExistingAvatars()
     {
         string[] files = GetFiles();
@@ -486,7 +507,14 @@ public class GameManager : MonoBehaviour
                 string updatedName = Path.GetFileNameWithoutExtension(file).Split('_')[0];
                 if (_avatarDictionary.TryGetValue(updatedName, out Avatar existingAvatar) && existingAvatar != null)
                 {
-                    if (!existingAvatar.Is3DAvatar && existingAvatar.rend != null)
+                    if (file.EndsWith(".av3d", StringComparison.OrdinalIgnoreCase) && existingAvatar.rig3D != null)
+                    {
+                        if (existingAvatar.rig3D.LoadFromFile(file))
+                        {
+                            existingAvatar.RefreshRigReferences();
+                        }
+                    }
+                    else if (!existingAvatar.Is3DAvatar && existingAvatar.rend != null)
                     {
                         existingAvatar.rend.material.mainTexture = LoadTexture(file);
                     }
@@ -555,7 +583,7 @@ public class GameManager : MonoBehaviour
             .Where(f =>
             {
                 string ext = Path.GetExtension(f).ToLower();
-                return ext == ".png" || ext == ".jpg" || ext == ".jpeg";
+                return ext == ".av3d" || ext == ".png" || ext == ".jpg" || ext == ".jpeg";
             })
             .ToArray();
     }
@@ -686,10 +714,10 @@ public class GameManager : MonoBehaviour
         {
             foreach (Avatar avatar in avatars)
             {
-                if (avatar != null && !avatar.IsPerformingBehavior)
+                if (avatar != null && !avatar.IsPerformingManualAction)
                 {
                     ActivateAvatarFromWebSocket(avatar);
-                    avatar.PlayEmote(command);
+                    avatar.PlayEmote(command, fromWebSocket: true);
                 }
             }
             return;
@@ -699,7 +727,7 @@ public class GameManager : MonoBehaviour
             !TryResolveAvatar(file, out targetAvatar) &&
             !TryResolveAvatar(name, out targetAvatar))
         {
-            // Flush folder watcher once in case the PNG arrived before the 2s poll interval.
+            // Flush folder watcher once in case the file arrived before the 2s poll interval.
             TryAddExistingAvatars();
         }
 
@@ -707,13 +735,14 @@ public class GameManager : MonoBehaviour
             TryResolveAvatar(file, out targetAvatar) ||
             TryResolveAvatar(name, out targetAvatar))
         {
-            // Ignore any WebSocket input while this avatar is already performing an action;
-            // sleeping IdleCrowd avatars have IsPerformingBehavior == false and wake up cleanly.
-            if (targetAvatar.IsPerformingBehavior)
+            // Manual WebSocket actions are uncancellable until finished; autonomous random actions
+            // are cancelled gracefully inside PlayEmote (returning to neutral/ground first).
+            if (targetAvatar.IsPerformingManualAction)
                 return;
 
             ActivateAvatarFromWebSocket(targetAvatar);
-            targetAvatar.PlayEmote(command);
+            targetAvatar.PlayEmote(command, fromWebSocket: true);
+            Debug.Log($"[WebSocket] Triggered '{command}' on avatar '{targetAvatar.avatarName}' ({targetAvatar.avatarFileName})");
         }
         else
         {

@@ -163,7 +163,8 @@ public class Avatar : MonoBehaviour
     [NonSerialized] public bool isHiddenInCrowd;
 
     public bool Is3DAvatar => avatar3D != null || rig3D != null;
-    public bool IsPerformingBehavior => isPerformingBehavior || activeBehaviorCoroutine != null;
+    public bool IsPerformingBehavior => isPerformingBehavior || activeBehaviorCoroutine != null || isTransitioningToWebSocketAction;
+    public bool IsPerformingManualAction => isCurrentBehaviorFromWebSocket || isTransitioningToWebSocketAction;
     public bool IsOutsideVisible => gameObject.activeInHierarchy && !isHiddenInCrowd && crowdState != AvatarCrowdState.IdleCrowd;
 
     private static Material _sharedNameTagMaterial;
@@ -197,6 +198,10 @@ public class Avatar : MonoBehaviour
     private readonly System.Collections.Generic.List<GameObject> activeMusicNotes = new System.Collections.Generic.List<GameObject>();
     private readonly System.Collections.Generic.List<GameObject> activeSleepZzz = new System.Collections.Generic.List<GameObject>();
     private bool isPerformingBehavior;
+    private bool isCurrentBehaviorFromWebSocket;
+    private bool isTransitioningToWebSocketAction;
+    private string queuedWebSocketEmote = "";
+    private string activeBehaviorName = "";
     private bool isDancing;
     private bool isSkiingActive;
     private bool isReturningForSwap;
@@ -236,6 +241,22 @@ public class Avatar : MonoBehaviour
         }
 
         CacheDanceJoints();
+    }
+
+    public void RefreshRigReferences()
+    {
+        if (rig3D == null) rig3D = GetComponent<Avatar3DRig>();
+        if (avatar3D == null) avatar3D = GetComponent<Avatar3DAnimator>();
+        if (rig3D != null && rig3D.skinnedRenderer != null)
+        {
+            rend = rig3D.skinnedRenderer;
+        }
+        CacheDanceJoints();
+        if (avatar3D != null)
+        {
+            avatar3D.BindCalibrationBones();
+            avatar3D.SnapFaceCamera();
+        }
     }
 
     void Start()
@@ -292,6 +313,12 @@ public class Avatar : MonoBehaviour
     void OnDisable()
     {
         randomBehaviorCoroutine = null;
+        isPerformingBehavior = false;
+        isCurrentBehaviorFromWebSocket = false;
+        isTransitioningToWebSocketAction = false;
+        queuedWebSocketEmote = "";
+        activeBehaviorName = "";
+        activeBehaviorCoroutine = null;
         StopHideCoroutine();
         StopSleepZzz();
         CleanupBehaviorState();
@@ -607,7 +634,7 @@ public class Avatar : MonoBehaviour
                 continue;
 
             string randomEmote = RandomBehaviors[Random.Range(0, RandomBehaviors.Length)];
-            PlayEmote(randomEmote);
+            PlayEmote(randomEmote, fromWebSocket: false);
         }
     }
 
@@ -621,11 +648,267 @@ public class Avatar : MonoBehaviour
         wanderCoroutine = StartCoroutine(WanderRoutine());
     }
 
-    public void PlayEmote(string emote)
+    public void PlayEmote(string emote, bool fromWebSocket = false)
     {
-        if (string.IsNullOrWhiteSpace(emote) || IsPerformingBehavior)
+        if (string.IsNullOrWhiteSpace(emote))
             return;
 
+        string normalized = NormalizeEmoteKey(emote);
+        if (string.IsNullOrEmpty(normalized))
+            return;
+
+        if (!fromWebSocket)
+        {
+            // Autonomous actions never interrupt anything already running or queued.
+            if (IsPerformingBehavior)
+                return;
+
+            StartNormalizedBehavior(normalized, fromWebSocket: false);
+            return;
+        }
+
+        // Manual WebSocket actions remain strictly uncancellable until finished.
+        if (IsPerformingManualAction)
+            return;
+
+        // If idle/wandering, start the manual WebSocket action right away.
+        if (!IsPerformingBehavior)
+        {
+            StartNormalizedBehavior(normalized, fromWebSocket: true);
+            return;
+        }
+
+        // Currently running an autonomous (random) behavior -> gracefully cancel, return to ground/neutral,
+        // and then path into the requested manual WebSocket action.
+        if (isSkiingActive)
+        {
+            if (inCableCarCabin)
+            {
+                // Wait for cable car drop-off at the top, then walk down the mountain without skis before starting the action.
+                isTransitioningToWebSocketAction = true;
+                queuedWebSocketEmote = normalized;
+                return;
+            }
+
+            if (skiLiftBoarded)
+            {
+                // Already on the mountain slope: remove skis immediately, walk down to the ground, return to neutral, then start action.
+                StopActiveBehaviorCoroutineOnly();
+                UnequipSkiGear();
+                isSkiingActive = false;
+                skiLiftBoarded = false;
+                inCableCarCabin = false;
+                transform.localRotation = baseRotation;
+
+                isTransitioningToWebSocketAction = true;
+                queuedWebSocketEmote = normalized;
+                isPerformingBehavior = true;
+                activeBehaviorCoroutine = StartCoroutine(RunExclusiveBehavior(WalkDownMountainThenStartWebSocketRoutine(normalized)));
+                return;
+            }
+
+            // Walking to or waiting inside the ski rental house: leave ski queue, exit the house onto the ground, return to neutral, then start action.
+            StopActiveBehaviorCoroutineOnly();
+            CleanupBehaviorState();
+            isTransitioningToWebSocketAction = true;
+            queuedWebSocketEmote = normalized;
+            isPerformingBehavior = true;
+            activeBehaviorCoroutine = StartCoroutine(RunExclusiveBehavior(ExitSkiHouseThenStartWebSocketRoutine(normalized)));
+            return;
+        }
+
+        // Autonomous gift / skating / snowball: cancel cleanly, return to neutral first, then move to the manual WebSocket action.
+        StopActiveBehaviorCoroutineOnly();
+        CleanupBehaviorState();
+        isTransitioningToWebSocketAction = true;
+        queuedWebSocketEmote = normalized;
+        isPerformingBehavior = true;
+        activeBehaviorCoroutine = StartCoroutine(RunExclusiveBehavior(ReturnToNeutralThenStartWebSocketRoutine(normalized)));
+    }
+
+    private void StopActiveBehaviorCoroutineOnly()
+    {
+        if (activeBehaviorCoroutine != null)
+        {
+            StopCoroutine(activeBehaviorCoroutine);
+            activeBehaviorCoroutine = null;
+        }
+        isPerformingBehavior = false;
+    }
+
+    private void StartNormalizedBehavior(string normalized, bool fromWebSocket)
+    {
+        isCurrentBehaviorFromWebSocket = fromWebSocket;
+        activeBehaviorName = normalized;
+
+        switch (normalized)
+        {
+            case "dance":
+                StartExclusiveBehavior(DanceRoutine());
+                break;
+
+            case "snowball":
+                StartExclusiveBehavior(ThrowSnowballRoutine());
+                break;
+
+            case "ski":
+                if (!isSkiingActive)
+                {
+                    StartExclusiveBehavior(SkiSlopeRoutine());
+                }
+                break;
+
+            case "open_gift":
+                StartExclusiveBehavior(OpenGiftRoutine());
+                break;
+        }
+    }
+
+    private IEnumerator CreateRoutineForNormalizedEmote(string normalized)
+    {
+        switch (normalized)
+        {
+            case "dance": return DanceRoutine();
+            case "snowball": return ThrowSnowballRoutine();
+            case "ski": return SkiSlopeRoutine();
+            case "open_gift": return OpenGiftRoutine();
+            default: return null;
+        }
+    }
+
+    private IEnumerator ReturnToNeutralThenStartWebSocketRoutine(string nextNormalizedEmote)
+    {
+        yield return StartCoroutine(SettleInNeutralOnGroundRoutine());
+        yield return StartCoroutine(ExecuteQueuedManualEmoteRoutine(nextNormalizedEmote));
+    }
+
+    private IEnumerator ExitSkiHouseThenStartWebSocketRoutine(string nextNormalizedEmote)
+    {
+        GameManager gm = GameManager.Instance;
+        Vector3 houseGatherSpot = gm != null
+            ? gm.GetSkiHouseGatherWorldPoint(originalY)
+            : GetAreaWaypoint(0.125f, 0.195f, new Vector3(-13.5f, originalY, 2.5f));
+        Vector3 houseExitGroundSpot = GetAreaWaypoint(0.19f, 0.17f, new Vector3(-10.0f, originalY, 2.2f));
+
+        // If inside or right next to the ski rental house, walk cleanly out to the snow ground first.
+        if (HasReachedFlatPoint(houseGatherSpot, 1.8f))
+        {
+            IEnumerator walkOut = WalkToExactPointRoutine(houseExitGroundSpot, 0.85f, 15f, defaultAgentSpeed);
+            while (walkOut.MoveNext())
+            {
+                yield return walkOut.Current;
+            }
+        }
+
+        yield return StartCoroutine(SettleInNeutralOnGroundRoutine());
+        yield return StartCoroutine(ExecuteQueuedManualEmoteRoutine(nextNormalizedEmote));
+    }
+
+    private IEnumerator WalkDownMountainThenStartWebSocketRoutine(string nextNormalizedEmote)
+    {
+        Vector3 slopeEndSpot = GetAreaWaypoint(0.19f, 0.17f, new Vector3(-10.0f, originalY, 2.2f));
+        yield return StartCoroutine(WalkDownMountainToGroundRoutine(slopeEndSpot));
+        yield return StartCoroutine(SettleInNeutralOnGroundRoutine());
+        yield return StartCoroutine(ExecuteQueuedManualEmoteRoutine(nextNormalizedEmote));
+    }
+
+    /// <summary>
+    /// Walks down the mountain from the current elevated position to the snow ground without ski gear or carving.
+    /// </summary>
+    private IEnumerator WalkDownMountainToGroundRoutine(Vector3 slopeEndSpot)
+    {
+        UnequipSkiGear();
+        if (agent != null && agent.enabled)
+        {
+            agent.enabled = false;
+        }
+
+        transform.localRotation = baseRotation;
+        PlayAnimation("Walk");
+
+        // Build remaining downhill waypoints below the avatar's current height down to slopeEndSpot on the ground.
+        Vector3[] fullMidpoints = new Vector3[]
+        {
+            GetDepthWaypoint(0.68f, 0.56f, 11.5f, new Vector3(7f, originalY + 5f, 11.5f)),
+            GetDepthWaypoint(0.52f, 0.34f, 9.0f, new Vector3(0.5f, originalY + 2.5f, 9.0f)),
+            GetDepthWaypoint(0.32f, 0.22f, 6.0f, new Vector3(-6f, originalY + 0.8f, 6.0f)),
+        };
+
+        var walkPoints = new System.Collections.Generic.List<Vector3> { transform.position };
+        float currentY = transform.position.y;
+        for (int i = 0; i < fullMidpoints.Length; i++)
+        {
+            if (fullMidpoints[i].y < currentY - 0.35f)
+            {
+                walkPoints.Add(fullMidpoints[i]);
+            }
+        }
+        walkPoints.Add(new Vector3(slopeEndSpot.x, originalY, slopeEndSpot.z));
+
+        float pathLength = 0f;
+        for (int i = 1; i < walkPoints.Count; i++)
+        {
+            pathLength += Vector3.Distance(walkPoints[i - 1], walkPoints[i]);
+        }
+
+        float walkSpeed = Mathf.Max(2.2f, defaultAgentSpeed * 1.4f);
+        float walkDuration = Mathf.Clamp(pathLength / walkSpeed, 0.8f, 5.5f);
+
+        // Zero carve amplitude and zero ski lean so the avatar walks upright down to the ground.
+        IEnumerator walkDown = FollowPolylineRoutine(walkPoints.ToArray(), walkDuration, 0f, 0f);
+        while (walkDown.MoveNext())
+        {
+            yield return walkDown.Current;
+        }
+
+        Vector3 groundedPos = new Vector3(slopeEndSpot.x, originalY, slopeEndSpot.z);
+        transform.position = groundedPos;
+        transform.localRotation = baseRotation;
+
+        if (agent != null)
+        {
+            agent.enabled = true;
+            if (NavMesh.SamplePosition(groundedPos, out NavMeshHit hit, 10f, NavMesh.AllAreas))
+            {
+                agent.Warp(hit.position);
+            }
+            else if (agent.isOnNavMesh)
+            {
+                agent.Warp(groundedPos);
+            }
+            agent.speed = defaultAgentSpeed;
+        }
+    }
+
+    private IEnumerator SettleInNeutralOnGroundRoutine()
+    {
+        if (agent != null && agent.enabled && agent.isOnNavMesh)
+        {
+            agent.isStopped = true;
+            agent.ResetPath();
+        }
+        transform.localRotation = baseRotation;
+        ResetJumpHeight();
+        PlayAnimation("Idle");
+        yield return new WaitForSeconds(0.25f);
+    }
+
+    private IEnumerator ExecuteQueuedManualEmoteRoutine(string nextNormalizedEmote)
+    {
+        isTransitioningToWebSocketAction = false;
+        queuedWebSocketEmote = "";
+        isCurrentBehaviorFromWebSocket = true;
+        activeBehaviorName = nextNormalizedEmote;
+
+        IEnumerator nextRoutine = CreateRoutineForNormalizedEmote(nextNormalizedEmote);
+        if (nextRoutine != null)
+        {
+            yield return StartCoroutine(nextRoutine);
+        }
+    }
+
+    private static string NormalizeEmoteKey(string emote)
+    {
         string normalized = emote.Trim().ToLowerInvariant().Replace(' ', '_').Replace('-', '_');
         switch (normalized)
         {
@@ -635,14 +918,12 @@ public class Avatar : MonoBehaviour
             case "figure_skating":
             case "figureskating":
             case "skating":
-                TriggerDance();
-                break;
+                return "dance";
 
             case "snowball":
             case "throw_snowball":
             case "throwsnowball":
-                StartExclusiveBehavior(ThrowSnowballRoutine());
-                break;
+                return "snowball";
 
             case "ski":
             case "ski_slope":
@@ -650,11 +931,7 @@ public class Avatar : MonoBehaviour
             case "go_skiing":
             case "goskiing":
             case "skiing":
-                if (!isSkiingActive)
-                {
-                    StartExclusiveBehavior(SkiSlopeRoutine());
-                }
-                break;
+                return "ski";
 
             case "open_gift":
             case "opengift":
@@ -663,9 +940,24 @@ public class Avatar : MonoBehaviour
             case "openapresent":
             case "open_present":
             case "present":
-                StartExclusiveBehavior(OpenGiftRoutine());
-                break;
+                return "open_gift";
+
+            default:
+                return "";
         }
+    }
+
+    public void InterruptActiveBehavior()
+    {
+        if (activeBehaviorCoroutine != null)
+        {
+            StopCoroutine(activeBehaviorCoroutine);
+            activeBehaviorCoroutine = null;
+        }
+        CleanupBehaviorState();
+        isPerformingBehavior = false;
+        isCurrentBehaviorFromWebSocket = false;
+        activeBehaviorName = "";
     }
 
     public void TriggerDance()
@@ -673,6 +965,8 @@ public class Avatar : MonoBehaviour
         if (IsPerformingBehavior)
             return;
 
+        isCurrentBehaviorFromWebSocket = false;
+        activeBehaviorName = "dance";
         StartExclusiveBehavior(DanceRoutine());
     }
 
@@ -691,6 +985,10 @@ public class Avatar : MonoBehaviour
         yield return StartCoroutine(routine);
         CleanupBehaviorState();
         isPerformingBehavior = false;
+        isCurrentBehaviorFromWebSocket = false;
+        isTransitioningToWebSocketAction = false;
+        queuedWebSocketEmote = "";
+        activeBehaviorName = "";
         activeBehaviorCoroutine = null;
     }
 
@@ -1383,6 +1681,20 @@ public class Avatar : MonoBehaviour
         }
 
         yield return new WaitForSeconds(0.2f);
+
+        // If a manual WebSocket action arrived while this autonomous skier was riding the cable car,
+        // skip skis/goggles, walk down the mountain to the ground, return to neutral, and run the manual action.
+        if (isTransitioningToWebSocketAction && !string.IsNullOrEmpty(queuedWebSocketEmote))
+        {
+            string pendingEmote = queuedWebSocketEmote;
+            isSkiingActive = false;
+            skiLiftBoarded = false;
+            inCableCarCabin = false;
+            yield return StartCoroutine(WalkDownMountainToGroundRoutine(slopeEndSpot));
+            yield return StartCoroutine(SettleInNeutralOnGroundRoutine());
+            yield return StartCoroutine(ExecuteQueuedManualEmoteRoutine(pendingEmote));
+            yield break;
+        }
 
         // Equip skiing sunglasses and ski poles before skiing down the slope.
         if (avatar3D != null)

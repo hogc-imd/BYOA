@@ -47,18 +47,80 @@ public class Avatar3DRig : MonoBehaviour
 
     private readonly Dictionary<string, Transform> _boneMap = new Dictionary<string, Transform>();
     private Transform[] _boneArray;
+    private Mesh _ownedDynamicMesh;
 
     public bool IsBuilt => modelRoot != null && skinnedRenderer != null && skinnedRenderer.sharedMesh != null && _boneArray != null && _boneArray.Length > 0;
     public Transform[] Bones => _boneArray;
 
     void OnEnable()
     {
-        EnsureRigBuilt();
+        if (_ownedDynamicMesh == null)
+        {
+            EnsureRigBuilt();
+        }
     }
 
     void Awake()
     {
-        EnsureRigBuilt();
+        if (_ownedDynamicMesh == null)
+        {
+            EnsureRigBuilt();
+        }
+    }
+
+    void OnDestroy()
+    {
+        if (_ownedDynamicMesh != null)
+        {
+            if (Application.isPlaying)
+                Destroy(_ownedDynamicMesh);
+            else
+                DestroyImmediate(_ownedDynamicMesh);
+            _ownedDynamicMesh = null;
+        }
+    }
+
+    /// <summary>
+    /// Dynamically loads a custom .av3d binary skinned rig file from disk (e.g. watched wall_avatars folder)
+    /// and binds it onto this avatar's SkinnedMeshRenderer & mixamorig:* bone hierarchy.
+    /// </summary>
+    public bool LoadFromFile(string filePath)
+    {
+        if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+        {
+            Debug.LogWarning($"Avatar3DRig: AV3D file not found at '{filePath}'.");
+            return false;
+        }
+
+        try
+        {
+            byte[] rawBytes = File.ReadAllBytes(filePath);
+            string meshName = Path.GetFileNameWithoutExtension(filePath);
+            return LoadFromBytes(rawBytes, meshName);
+        }
+        catch (Exception ex)
+        {
+            Debug.LogError($"Avatar3DRig: Failed to read '{filePath}': {ex.Message}");
+            return false;
+        }
+    }
+
+    public bool LoadFromBytes(byte[] rawBytes, string meshName = "DynamicAvatar3D")
+    {
+        CachedRigData data = ParseAV3DBytes(rawBytes, meshName);
+        if (data == null || data.sharedMesh == null)
+            return false;
+
+        if (_ownedDynamicMesh != null)
+        {
+            if (Application.isPlaying)
+                Destroy(_ownedDynamicMesh);
+            else
+                DestroyImmediate(_ownedDynamicMesh);
+        }
+        _ownedDynamicMesh = data.sharedMesh;
+
+        return ApplyRigData(data, forceRebuild: false);
     }
 
     public Transform GetBone(string boneName)
@@ -77,6 +139,12 @@ public class Avatar3DRig : MonoBehaviour
 
     public bool EnsureRigBuilt(bool forceRebuild = false)
     {
+        // Never clobber a dynamically loaded .av3d file with the default placeholder unless explicitly forced!
+        if (!forceRebuild && _ownedDynamicMesh != null && IsBuilt)
+        {
+            return true;
+        }
+
         CachedRigData data = LoadRigData(string.IsNullOrWhiteSpace(resourcePath) ? DefaultResourcePath : resourcePath);
         if (data == null)
         {
@@ -84,6 +152,11 @@ public class Avatar3DRig : MonoBehaviour
             return false;
         }
 
+        return ApplyRigData(data, forceRebuild);
+    }
+
+    private bool ApplyRigData(CachedRigData data, bool forceRebuild)
+    {
         if (!forceRebuild && TryRebindExistingHierarchy(data))
         {
             return true;
@@ -273,7 +346,20 @@ public class Avatar3DRig : MonoBehaviour
             return null;
         }
 
-        using (MemoryStream ms = new MemoryStream(asset.bytes))
+        CachedRigData parsed = ParseAV3DBytes(asset.bytes, "StylizedAvatar3D_RuntimeMesh");
+        if (parsed != null)
+        {
+            _cache[path] = parsed;
+        }
+        return parsed;
+    }
+
+    private static CachedRigData ParseAV3DBytes(byte[] rawBytes, string meshName)
+    {
+        if (rawBytes == null || rawBytes.Length < 16)
+            return null;
+
+        using (MemoryStream ms = new MemoryStream(rawBytes))
         using (BinaryReader br = new BinaryReader(ms, Encoding.UTF8))
         {
             byte[] magic = br.ReadBytes(4);
@@ -310,7 +396,6 @@ public class Avatar3DRig : MonoBehaviour
                     parentIndex = parentIdx,
                     restWorldPos = restPos
                 };
-                // All bones start with identity orientation in rest pose -> bindPose is pure inverse translation!
                 bindPoses[i] = Matrix4x4.Translate(-restPos);
             }
 
@@ -353,7 +438,7 @@ public class Avatar3DRig : MonoBehaviour
             int numSubmeshes = (int)br.ReadUInt32();
             Mesh mesh = new Mesh
             {
-                name = "StylizedAvatar3D_RuntimeMesh",
+                name = string.IsNullOrEmpty(meshName) ? "StylizedAvatar3D_RuntimeMesh" : meshName,
                 indexFormat = numVerts > 65000 ? UnityEngine.Rendering.IndexFormat.UInt32 : UnityEngine.Rendering.IndexFormat.UInt16
             };
             mesh.vertices = verts;
@@ -375,14 +460,12 @@ public class Avatar3DRig : MonoBehaviour
 
             mesh.RecalculateBounds();
 
-            CachedRigData parsed = new CachedRigData
+            return new CachedRigData
             {
                 bones = bones,
                 sharedMesh = mesh,
                 bindPoses = bindPoses
             };
-            _cache[path] = parsed;
-            return parsed;
         }
     }
 }

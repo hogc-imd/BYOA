@@ -149,6 +149,13 @@ public class WebSocketManager : MonoBehaviour
                 return;
 
             if (!string.IsNullOrEmpty(payload.type) &&
+                payload.type.Equals("avatar_launched", StringComparison.OrdinalIgnoreCase))
+            {
+                gameManager?.TriggerImmediateFolderScan();
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(payload.type) &&
                 (payload.type.Equals("get_avatars", StringComparison.OrdinalIgnoreCase) ||
                  payload.type.Equals("list_avatars", StringComparison.OrdinalIgnoreCase)))
             {

@@ -105,7 +105,7 @@ public class Avatar3DAnimator : MonoBehaviour
 
     void Start()
     {
-        if (_rig != null)
+        if (_rig != null && !_rig.IsBuilt)
         {
             _rig.EnsureRigBuilt();
         }
