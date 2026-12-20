@@ -43,13 +43,14 @@ public class GameManager : MonoBehaviour
     [Header("Walkable Area Bounds (3480x768)")]
     public Vector2 targetResolution = new Vector2(3480f, 768f);
     [Range(0f, 0.25f)] public float areaHorizontalMargin = 0.04f;
-    [Range(0f, 0.5f)] public float areaBottomViewportY = 0.08f;
+    [Range(0f, 0.5f)] public float areaBottomViewportY = 0.26f;
     [Range(0.1f, 0.9f)] public float areaTopViewportY = 0.38f;
     public bool rebuildNavMeshOnStart = true;
 
     [Header("Reference Overlay")]
     public GameObject referenceBackground;
-    public bool showReferenceBackground = false;
+    [Tooltip("Shows the reference background in the Unity Editor (test mode). Automatically switched off in player builds.")]
+    public bool showReferenceBackground = true;
 
     [NonSerialized]
     public List<Avatar> avatars = new List<Avatar>();
@@ -87,10 +88,12 @@ public class GameManager : MonoBehaviour
     [Tooltip("Forward pitch (degrees) tilting the cable car cabin toward the camera so avatars inside are clearly visible.")]
     [Range(0f, 45f)]
     public float cableCarFrontTilt = 30f;
+    [Tooltip("Viewport coordinate (x, y) at the base/front doorway of the left ski rental house that avatars walk to first before entering or exiting the building.")]
+    public Vector2 skiHouseEntranceViewport = new Vector2(0.115f, 0.38f);
     [Tooltip("Exact viewport coordinate (x, y) inside the left ski rental house where skiers gather before boarding the cable car.")]
-    public Vector2 skiQueueHeadViewport = new Vector2(0.115f, 0.40f);
-    [Tooltip("Viewport coordinate (x, y) where the cable car enters the overhead cable above the ski rental house.")]
-    public Vector2 cableStartViewport = new Vector2(0.155f, 0.430f);
+    public Vector2 skiQueueHeadViewport = new Vector2(0.115f, 0.565f);
+    [Tooltip("Viewport coordinate (x, y) where the cable car exits from the upper area of the left ski rental house onto the overhead cable.")]
+    public Vector2 cableStartViewport = new Vector2(0.135f, 0.67f);
     [Tooltip("Viewport coordinate (x, y) of the middle ski lift support pole pulley along the cable.")]
     public Vector2 cableMidPoleViewport = new Vector2(0.388f, 0.625f);
     [Tooltip("Viewport coordinate (x, y) of the top mountain cable support pole.")]
@@ -108,7 +111,7 @@ public class GameManager : MonoBehaviour
     [Tooltip("Interval in seconds between swapping one idleOutside group with idleCrowd.")]
     public float idleSwapInterval = 60f;
     [Tooltip("Exact viewport coordinate (x, y) inside the left ski rental house where idleCrowd avatars hide.")]
-    public Vector2 idleCrowdHideViewport = new Vector2(0.115f, 0.40f);
+    public Vector2 idleCrowdHideViewport = new Vector2(0.115f, 0.565f);
 
     private readonly Dictionary<string, long> _knownFileWriteTicks = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Avatar> _avatarDictionary = new Dictionary<string, Avatar>(StringComparer.OrdinalIgnoreCase);
@@ -145,7 +148,11 @@ public class GameManager : MonoBehaviour
 
         if (referenceBackground != null)
         {
+#if UNITY_EDITOR
             referenceBackground.SetActive(showReferenceBackground);
+#else
+            referenceBackground.SetActive(false);
+#endif
         }
 
         if (rebuildNavMeshOnStart)
@@ -1074,6 +1081,16 @@ public class GameManager : MonoBehaviour
     public int GetSkiQueueIndex(Avatar avatar)
     {
         return avatar != null ? _skiQueue.IndexOf(avatar) : -1;
+    }
+
+    public Vector3 GetSkiHouseEntranceWorldPoint(float planeY)
+    {
+        if (TryGetAreaPoint(skiHouseEntranceViewport.x, skiHouseEntranceViewport.y, planeY, out Vector3 worldPoint))
+        {
+            return worldPoint;
+        }
+
+        return new Vector3(-22.7f, planeY, 4.6f);
     }
 
     public Vector3 GetSkiHouseGatherWorldPoint(float planeY)

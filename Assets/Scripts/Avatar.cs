@@ -340,12 +340,19 @@ public class Avatar : MonoBehaviour
 
     public void EnterIdleOutside(int groupIndex, Vector3? walkOutTarget = null)
     {
+        bool wasInHouse = isHiddenInCrowd || IsInsideSkiHouseZone(GetSkiHouseEntrancePoint());
         crowdState = AvatarCrowdState.IdleOutside;
         idleOutsideGroupIndex = groupIndex;
         isReturningForSwap = false;
 
         StopHideCoroutine();
         EnsureOutOfHideSpot();
+
+        if (!isPerformingBehavior && wasInHouse)
+        {
+            hideInCrowdCoroutine = StartCoroutine(WalkOutOfHouseToTargetRoutine(walkOutTarget));
+            return;
+        }
 
         if (walkOutTarget.HasValue && !isPerformingBehavior &&
             agent != null && agent.enabled && agent.isOnNavMesh)
@@ -521,6 +528,86 @@ public class Avatar : MonoBehaviour
         sleepZzzCoroutine = null;
     }
 
+    private Vector3 GetSkiHouseEntrancePoint()
+    {
+        GameManager gm = GameManager.Instance;
+        return gm != null
+            ? gm.GetSkiHouseEntranceWorldPoint(originalY)
+            : GetAreaWaypoint(0.115f, 0.38f, new Vector3(-22.7f, originalY, 4.6f));
+    }
+
+    private bool IsInsideSkiHouseZone(Vector3 houseEntrance)
+    {
+        return transform.position.z > houseEntrance.z + 0.5f &&
+               Mathf.Abs(transform.position.x - houseEntrance.x) <= 4.5f;
+    }
+
+    private IEnumerator WalkIntoHouseViaEntranceRoutine(
+        Vector3 exactHousePoint,
+        float arrivalDistance,
+        float maxTimeout,
+        Func<bool> shouldContinue = null)
+    {
+        Vector3 houseEntrance = GetSkiHouseEntrancePoint();
+
+        // Walk along the snow ground to the base/doorway of the building first so avatars
+        // never cut diagonally across the sky/mountains toward the upper house spot.
+        if (!IsInsideSkiHouseZone(houseEntrance) && !HasReachedFlatPoint(houseEntrance, 0.9f))
+        {
+            IEnumerator walkToBase = WalkToExactPointRoutine(houseEntrance, 0.75f, maxTimeout, defaultAgentSpeed, shouldContinue);
+            while (walkToBase.MoveNext())
+            {
+                yield return walkToBase.Current;
+            }
+
+            if (shouldContinue != null && !shouldContinue())
+                yield break;
+        }
+
+        IEnumerator walkInside = WalkToExactPointRoutine(exactHousePoint, arrivalDistance, Mathf.Min(25f, maxTimeout), defaultAgentSpeed, shouldContinue);
+        while (walkInside.MoveNext())
+        {
+            yield return walkInside.Current;
+        }
+    }
+
+    private IEnumerator WalkOutOfHouseToTargetRoutine(Vector3? walkOutTarget)
+    {
+        Vector3 houseEntrance = GetSkiHouseEntrancePoint();
+        Func<bool> shouldContinue = () => crowdState == AvatarCrowdState.IdleOutside && !isPerformingBehavior && !isReturningForSwap;
+
+        if (IsInsideSkiHouseZone(houseEntrance))
+        {
+            yield return StartCoroutine(WalkToExactPointRoutine(houseEntrance, 0.75f, 15f, defaultAgentSpeed, shouldContinue));
+        }
+
+        if (shouldContinue() && walkOutTarget.HasValue &&
+            agent != null && agent.enabled && agent.isOnNavMesh)
+        {
+            agent.speed = defaultAgentSpeed;
+            agent.isStopped = false;
+            agent.SetDestination(walkOutTarget.Value);
+            PlayAnimation("Walk");
+        }
+
+        hideInCrowdCoroutine = null;
+    }
+
+    private IEnumerator ExitHouseThenRunRoutine(IEnumerator nextRoutine)
+    {
+        Vector3 houseEntrance = GetSkiHouseEntrancePoint();
+        IEnumerator walkOut = WalkToExactPointRoutine(houseEntrance, 0.75f, 15f, defaultAgentSpeed);
+        while (walkOut.MoveNext())
+        {
+            yield return walkOut.Current;
+        }
+
+        if (nextRoutine != null)
+        {
+            yield return StartCoroutine(nextRoutine);
+        }
+    }
+
     private IEnumerator WaitAndWalkToHouseRoutine(Vector3 exactHidePoint, Func<bool> shouldContinue)
     {
         while (shouldContinue() && enabled && gameObject.activeInHierarchy && IsPerformingBehavior)
@@ -532,7 +619,7 @@ public class Avatar : MonoBehaviour
             yield break;
 
         EnsureOutOfHideSpot();
-        yield return StartCoroutine(WalkToExactPointRoutine(exactHidePoint, 0.70f, 45f, defaultAgentSpeed, shouldContinue));
+        yield return StartCoroutine(WalkIntoHouseViaEntranceRoutine(exactHidePoint, 0.70f, 45f, shouldContinue));
     }
 
     private IEnumerator ReturnToHouseAndSwapRoutine(int swapGroupIndex, Vector3 exactHidePoint)
@@ -744,26 +831,26 @@ public class Avatar : MonoBehaviour
         isCurrentBehaviorFromWebSocket = fromWebSocket;
         activeBehaviorName = normalized;
 
-        switch (normalized)
+        if (normalized == "ski")
         {
-            case "dance":
-                StartExclusiveBehavior(DanceRoutine());
-                break;
+            if (!isSkiingActive)
+            {
+                StartExclusiveBehavior(SkiSlopeRoutine());
+            }
+            return;
+        }
 
-            case "snowball":
-                StartExclusiveBehavior(ThrowSnowballRoutine());
-                break;
+        IEnumerator nextRoutine = CreateRoutineForNormalizedEmote(normalized);
+        if (nextRoutine == null)
+            return;
 
-            case "ski":
-                if (!isSkiingActive)
-                {
-                    StartExclusiveBehavior(SkiSlopeRoutine());
-                }
-                break;
-
-            case "open_gift":
-                StartExclusiveBehavior(OpenGiftRoutine());
-                break;
+        if (IsInsideSkiHouseZone(GetSkiHouseEntrancePoint()))
+        {
+            StartExclusiveBehavior(ExitHouseThenRunRoutine(nextRoutine));
+        }
+        else
+        {
+            StartExclusiveBehavior(nextRoutine);
         }
     }
 
@@ -790,13 +877,13 @@ public class Avatar : MonoBehaviour
         GameManager gm = GameManager.Instance;
         Vector3 houseGatherSpot = gm != null
             ? gm.GetSkiHouseGatherWorldPoint(originalY)
-            : GetAreaWaypoint(0.115f, 0.40f, new Vector3(-13.5f, originalY, 5.6f));
-        Vector3 houseExitGroundSpot = GetAreaWaypoint(skiSlopeEndViewport.x, skiSlopeEndViewport.y, new Vector3(-12.5f, originalY, 4.4f));
+            : GetAreaWaypoint(0.115f, 0.565f, new Vector3(-14.8f, originalY, 8.3f));
+        Vector3 houseEntranceSpot = GetSkiHouseEntrancePoint();
 
-        // If inside or right next to the ski rental house, walk cleanly out to the snow ground first.
-        if (HasReachedFlatPoint(houseGatherSpot, 1.8f))
+        // If inside or walking up into the ski rental house, walk cleanly straight down to the building base first.
+        if (IsInsideSkiHouseZone(houseEntranceSpot) || HasReachedFlatPoint(houseGatherSpot, 1.8f))
         {
-            IEnumerator walkOut = WalkToExactPointRoutine(houseExitGroundSpot, 0.85f, 15f, defaultAgentSpeed);
+            IEnumerator walkOut = WalkToExactPointRoutine(houseEntranceSpot, 0.75f, 15f, defaultAgentSpeed);
             while (walkOut.MoveNext())
             {
                 yield return walkOut.Current;
@@ -1615,11 +1702,11 @@ public class Avatar : MonoBehaviour
 
         Vector3 houseGatherSpot = gm != null
             ? gm.GetSkiHouseGatherWorldPoint(originalY)
-            : GetAreaWaypoint(0.115f, 0.40f, new Vector3(-13.5f, originalY, 5.6f));
+            : GetAreaWaypoint(0.115f, 0.565f, new Vector3(-14.8f, originalY, 8.3f));
         Vector3 slopeEndSpot = GetAreaWaypoint(skiSlopeEndViewport.x, skiSlopeEndViewport.y, new Vector3(-12.5f, originalY, 4.4f));
 
-        // 1. Walk all the way into the ski rental house gather coordinate before boarding.
-        IEnumerator walkToHouse = WalkToExactPointRoutine(houseGatherSpot, 0.75f, 45f, defaultAgentSpeed);
+        // 1. Walk along the snow ground to the base of the building first, then up into the ski house gather spot.
+        IEnumerator walkToHouse = WalkIntoHouseViaEntranceRoutine(houseGatherSpot, 0.75f, 45f);
         while (walkToHouse.MoveNext())
         {
             yield return walkToHouse.Current;
@@ -2002,11 +2089,21 @@ public class Avatar : MonoBehaviour
             if (agent != null && agent.enabled && agent.isOnNavMesh)
             {
                 Vector3 targetPos = Vector3.zero;
-                bool hasTarget = GameManager.Instance != null &&
-                                 GameManager.Instance.TryGetRandomWalkablePoint(originalY, out targetPos);
-                if (!hasTarget)
+                Vector3 houseEntrance = GetSkiHouseEntrancePoint();
+                bool hasTarget;
+                if (IsInsideSkiHouseZone(houseEntrance))
                 {
-                    hasTarget = TryGetRandomNavMeshPosition(homePosition, wanderRadius, out targetPos);
+                    targetPos = houseEntrance;
+                    hasTarget = true;
+                }
+                else
+                {
+                    hasTarget = GameManager.Instance != null &&
+                                GameManager.Instance.TryGetRandomWalkablePoint(originalY, out targetPos);
+                    if (!hasTarget)
+                    {
+                        hasTarget = TryGetRandomNavMeshPosition(homePosition, wanderRadius, out targetPos);
+                    }
                 }
 
                 if (hasTarget)

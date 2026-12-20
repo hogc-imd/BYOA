@@ -3219,8 +3219,33 @@ MonoBehaviour:
     role: 1
   folderName: wall_avatars
   checkInterval: 2
+  targetResolution: {x: 3480, y: 768}
+  areaHorizontalMargin: 0.04
+  areaBottomViewportY: 0.26
+  areaTopViewportY: 0.38
+  rebuildNavMeshOnStart: 1
   referenceBackground: {fileID: 9900000001}
   showReferenceBackground: 1
+  ENABLE_RANDOM_BEHAVIOR: 1
+  randomBehaviorMinInterval: 4
+  randomBehaviorMaxInterval: 12
+  skiLiftBatchSize: 10
+  skiLiftBatchInterval: 8
+  skiLiftBatchStagger: 0.08
+  cableCarRideDuration: 10
+  cableCarScale: 1
+  cableCarFrontTilt: 30
+  skiHouseEntranceViewport: {x: 0.115, y: 0.38}
+  skiQueueHeadViewport: {x: 0.115, y: 0.565}
+  cableStartViewport: {x: 0.135, y: 0.67}
+  cableMidPoleViewport: {x: 0.388, y: 0.625}
+  cableTopPoleViewport: {x: 0.883, y: 0.945}
+  cableSlopeDropViewport: {x: 0.875, y: 0.84}
+  commandIdleTimeout: 60
+  idleOutsideGroupCount: 3
+  idleOutsideGroupSize: 10
+  idleSwapInterval: 60
+  idleCrowdHideViewport: {x: 0.115, y: 0.565}
 --- !u!114 &1080585507
 MonoBehaviour:
   m_ObjectHideFlags: 0
