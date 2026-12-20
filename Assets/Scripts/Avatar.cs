@@ -418,9 +418,18 @@ public class Avatar : MonoBehaviour
         }
     }
 
+    private void SetNameTagVisible(bool visible)
+    {
+        if (nameTag != null)
+        {
+            nameTag.gameObject.SetActive(visible);
+        }
+    }
+
     private void EnsureOutOfHideSpot()
     {
         StopSleepZzz();
+        SetNameTagVisible(true);
 
         if (!isHiddenInCrowd)
             return;
@@ -456,6 +465,7 @@ public class Avatar : MonoBehaviour
 
         transform.position = new Vector3(exactHidePoint.x, originalY, exactHidePoint.z);
         transform.localRotation = baseRotation;
+        SetNameTagVisible(false);
         if (avatar3D != null)
         {
             avatar3D.SetState(Avatar3DAnimState.Sleep, forceFaceCamera: true);
@@ -1114,6 +1124,7 @@ public class Avatar : MonoBehaviour
 
         UnequipSkiGear();
         CleanupMusicNotes();
+        SetNameTagVisible(true);
 
         if (avatar3D != null)
         {
@@ -1670,6 +1681,7 @@ public class Avatar : MonoBehaviour
         {
             PlayAnimation("Idle");
         }
+        SetNameTagVisible(true);
     }
 
     public void SetCableCarPose(Vector3 worldPos, Quaternion cabinTilt)
@@ -1737,6 +1749,7 @@ public class Avatar : MonoBehaviour
         Vector3 houseStartPos = new Vector3(houseGatherSpot.x, originalY, houseGatherSpot.z);
         transform.position = houseStartPos;
         transform.localRotation = baseRotation;
+        SetNameTagVisible(false);
         PlayAnimation("Idle");
 
         // 2. Wait in the house until GameManager dispatches the shared cable car cabin and drops everyone off at the slope top.

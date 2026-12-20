@@ -3246,6 +3246,19 @@ MonoBehaviour:
   idleOutsideGroupSize: 10
   idleSwapInterval: 60
   idleCrowdHideViewport: {x: 0.115, y: 0.565}
+  enableHouseCutoutMask: 1
+  houseMaskDepthBehindDoorway: 0.3
+  houseOutlineViewport:
+  - {x: 0.083, y: 0.37}
+  - {x: 0.083, y: 0.48}
+  - {x: 0.076, y: 0.495}
+  - {x: 0.118, y: 0.705}
+  - {x: 0.134, y: 0.705}
+  - {x: 0.176, y: 0.488}
+  - {x: 0.171, y: 0.468}
+  - {x: 0.165, y: 0.395}
+  - {x: 0.135, y: 0.388}
+  showHouseMaskGizmo: 1
 --- !u!114 &1080585507
 MonoBehaviour:
   m_ObjectHideFlags: 0

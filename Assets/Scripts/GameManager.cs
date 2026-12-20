@@ -113,6 +113,29 @@ public class GameManager : MonoBehaviour
     [Tooltip("Exact viewport coordinate (x, y) inside the left ski rental house where idleCrowd avatars hide.")]
     public Vector2 idleCrowdHideViewport = new Vector2(0.115f, 0.565f);
 
+    [Header("House Cutout Mask")]
+    [Tooltip("Enables an invisible depth-mask cutout matching the left house outline so avatars disappear smoothly as they step inside.")]
+    public bool enableHouseCutoutMask = true;
+    [Tooltip("Camera-space depth offset behind the doorway floor before the mask clips avatars (keeps avatars walking in front of the house 100% visible).")]
+    public float houseMaskDepthBehindDoorway = 0.30f;
+    [Tooltip("Viewport-space polygon tracing the left ski rental house silhouette (clockwise). Editable in Inspector and visible in Scene View.")]
+    public Vector2[] houseOutlineViewport = new Vector2[]
+    {
+        new Vector2(0.083f, 0.370f),
+        new Vector2(0.083f, 0.480f),
+        new Vector2(0.076f, 0.495f),
+        new Vector2(0.118f, 0.705f),
+        new Vector2(0.134f, 0.705f),
+        new Vector2(0.176f, 0.488f),
+        new Vector2(0.171f, 0.468f),
+        new Vector2(0.165f, 0.395f),
+        new Vector2(0.135f, 0.388f)
+    };
+    [Tooltip("Draws the house cutout polygon outline in the Unity Scene View for easy alignment.")]
+    public bool showHouseMaskGizmo = true;
+
+    private HouseCutoutMask _houseCutoutMask;
+
     private readonly Dictionary<string, long> _knownFileWriteTicks = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Avatar> _avatarDictionary = new Dictionary<string, Avatar>(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Avatar> _avatarById = new Dictionary<string, Avatar>(StringComparer.OrdinalIgnoreCase);
@@ -165,6 +188,54 @@ public class GameManager : MonoBehaviour
                 surface.useGeometry = NavMeshCollectGeometry.PhysicsColliders;
                 surface.BuildNavMesh();
             }
+        }
+
+        SetupHouseCutoutMask();
+    }
+
+    private void SetupHouseCutoutMask()
+    {
+        if (_houseCutoutMask == null)
+        {
+            _houseCutoutMask = FindFirstObjectByType<HouseCutoutMask>();
+        }
+
+        if (_houseCutoutMask == null)
+        {
+            GameObject maskObj = new GameObject("HouseCutoutMask");
+            maskObj.transform.SetParent(transform, false);
+            _houseCutoutMask = maskObj.AddComponent<HouseCutoutMask>();
+        }
+
+        _houseCutoutMask.Configure(houseOutlineViewport, houseMaskDepthBehindDoorway, enableHouseCutoutMask);
+    }
+
+    private void OnValidate()
+    {
+        if (Application.isPlaying && _houseCutoutMask != null)
+        {
+            _houseCutoutMask.Configure(houseOutlineViewport, houseMaskDepthBehindDoorway, enableHouseCutoutMask);
+        }
+    }
+
+    private void OnDrawGizmos()
+    {
+        if (!showHouseMaskGizmo || houseOutlineViewport == null || houseOutlineViewport.Length < 3)
+            return;
+
+        Camera cam = Camera.main;
+        if (cam == null)
+            return;
+
+        float gizmoDepth = 24.30f;
+        Gizmos.color = new Color(0.15f, 0.95f, 1.0f, 0.9f);
+        for (int i = 0; i < houseOutlineViewport.Length; i++)
+        {
+            Vector2 vpA = houseOutlineViewport[i];
+            Vector2 vpB = houseOutlineViewport[(i + 1) % houseOutlineViewport.Length];
+            Vector3 ptA = cam.ViewportToWorldPoint(new Vector3(vpA.x, vpA.y, gizmoDepth));
+            Vector3 ptB = cam.ViewportToWorldPoint(new Vector3(vpB.x, vpB.y, gizmoDepth));
+            Gizmos.DrawLine(ptA, ptB);
         }
     }
 
