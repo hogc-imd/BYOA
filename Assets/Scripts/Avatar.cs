@@ -59,11 +59,11 @@ public class Avatar : MonoBehaviour
     [Tooltip("Movement speed multiplier while dancing around the campfire.")]
     [SerializeField] private float danceMoveSpeedMultiplier = 0.85f;
 
-    [Tooltip("Viewport min (x, y) defining the campfire dance area on the center-left.")]
-    [SerializeField] private Vector2 danceCenterViewportMin = new Vector2(0.265f, 0.29f);
+    [Tooltip("Viewport min (x, y) defining the ice skating rink dance area in the center.")]
+    [SerializeField] private Vector2 danceCenterViewportMin = new Vector2(0.372f, 0.310f);
 
-    [Tooltip("Viewport max (x, y) defining the campfire dance area on the center-left.")]
-    [SerializeField] private Vector2 danceCenterViewportMax = new Vector2(0.385f, 0.405f);
+    [Tooltip("Viewport max (x, y) defining the ice skating rink dance area in the center.")]
+    [SerializeField] private Vector2 danceCenterViewportMax = new Vector2(0.462f, 0.405f);
 
     [Tooltip("Minimum time in seconds before a joint picks a new random dance angle.")]
     [SerializeField] private float jointRetargetMinInterval = 0.45f;
@@ -91,8 +91,8 @@ public class Avatar : MonoBehaviour
     [SerializeField] private int laughHopCount = 4;
 
     [Header("Open Gift Settings")]
-    [Tooltip("Viewport position (x, y) of the gift pile beside the chalet on the right side of the screen.")]
-    [SerializeField] private Vector2 giftPileViewport = new Vector2(0.84f, 0.30f);
+    [Tooltip("Viewport position (x, y) at the bottom of the Christmas tree where avatars open presents.")]
+    [SerializeField] private Vector2 giftPileViewport = new Vector2(0.596f, 0.356f);
 
     [Tooltip("Size of the green-and-red gift box.")]
     [SerializeField] private float giftBoxSize = 0.42f;
@@ -122,8 +122,8 @@ public class Avatar : MonoBehaviour
     [Tooltip("Lateral carve amplitude during the ski descent.")]
     [SerializeField] private float skiCarveAmplitude = 0.8f;
 
-    [Tooltip("Viewport position (x, y) in front of the left ski rental house where the ski slope ends.")]
-    [SerializeField] private Vector2 skiSlopeEndViewport = new Vector2(0.375f, 0.275f);
+    [Tooltip("Viewport position (x, y) between the ski rental house and ice skating rink where the ski slope ends.")]
+    [SerializeField] private Vector2 skiSlopeEndViewport = new Vector2(0.338f, 0.431f);
 
     [Header("Soccer Ball Settings")]
     [SerializeField] private string ballTag = "SoccerBall";
@@ -447,10 +447,23 @@ public class Avatar : MonoBehaviour
         }
     }
 
+    private void SetAvatarVisualsVisible(bool visible)
+    {
+        SetNameTagVisible(visible);
+        Renderer[] renderers = GetComponentsInChildren<Renderer>(true);
+        for (int i = 0; i < renderers.Length; i++)
+        {
+            if (renderers[i] != null)
+            {
+                renderers[i].enabled = visible;
+            }
+        }
+    }
+
     private void EnsureOutOfHideSpot()
     {
         StopSleepZzz();
-        SetNameTagVisible(true);
+        SetAvatarVisualsVisible(true);
 
         if (!isHiddenInCrowd)
             return;
@@ -484,9 +497,9 @@ public class Avatar : MonoBehaviour
             agent.enabled = false;
         }
 
-        transform.position = new Vector3(exactHidePoint.x, originalY, exactHidePoint.z);
+        transform.position = new Vector3(exactHidePoint.x, exactHidePoint.y, exactHidePoint.z);
         transform.localRotation = baseRotation;
-        SetNameTagVisible(false);
+        SetAvatarVisualsVisible(false);
         if (avatar3D != null)
         {
             avatar3D.SetState(Avatar3DAnimState.Sleep, forceFaceCamera: true);
@@ -564,7 +577,7 @@ public class Avatar : MonoBehaviour
         GameManager gm = GameManager.Instance;
         return gm != null
             ? gm.GetSkiHouseEntranceWorldPoint(originalY)
-            : GetAreaWaypoint(0.115f, 0.38f, new Vector3(-22.7f, originalY, 4.6f));
+            : GetAreaWaypoint(0.288f, 0.457f, new Vector3(-13.3f, originalY, 6.1f));
     }
 
     private bool IsInsideSkiHouseZone(Vector3 houseEntrance)
@@ -908,7 +921,7 @@ public class Avatar : MonoBehaviour
         GameManager gm = GameManager.Instance;
         Vector3 houseGatherSpot = gm != null
             ? gm.GetSkiHouseGatherWorldPoint(originalY)
-            : GetAreaWaypoint(0.115f, 0.565f, new Vector3(-14.8f, originalY, 8.3f));
+            : GetAreaWaypoint(0.268f, 0.615f, new Vector3(-16.1f, originalY, 9.5f));
         Vector3 houseEntranceSpot = GetSkiHouseEntrancePoint();
 
         // If inside or walking up into the ski rental house, walk cleanly straight down to the building base first.
@@ -934,15 +947,15 @@ public class Avatar : MonoBehaviour
     }
 
     /// <summary>
-    /// Samples a smooth cubic Bezier arc along the painted mountain ski slope from the top drop point
-    /// (0.714, 0.480) down to the snow ground at slopeEndSpot (0.375, 0.275 -> feet at vy ~0.242).
+    /// Samples a smooth diagonal Bezier ski path from the top of the snowy hill (0.655, 0.785)
+    /// straight down-left to the open snow between the ski rental house and ice skating rink (0.338, 0.394).
     /// </summary>
     private Vector3[] BuildSkiSlopeArcPoints(Vector3 startPos, Vector3 slopeEndSpot, bool onlyBelowStartY)
     {
-        Vector2 p0 = new Vector2(0.714f, 0.480f);
-        Vector2 p1 = new Vector2(0.605f, 0.415f);
-        Vector2 p2 = new Vector2(0.485f, 0.262f);
-        Vector2 p3 = new Vector2(0.375f, 0.242f);
+        Vector2 p0 = new Vector2(0.655f, 0.785f);
+        Vector2 p1 = new Vector2(0.550f, 0.650f);
+        Vector2 p2 = new Vector2(0.445f, 0.515f);
+        Vector2 p3 = new Vector2(0.338f, 0.394f);
 
         const int steps = 12;
         float startZ = Mathf.Max(startPos.z, slopeEndSpot.z + 1.5f);
@@ -1173,7 +1186,7 @@ public class Avatar : MonoBehaviour
 
         UnequipSkiGear();
         CleanupMusicNotes();
-        SetNameTagVisible(true);
+        SetAvatarVisualsVisible(true);
 
         if (avatar3D != null)
         {
@@ -1517,7 +1530,7 @@ public class Avatar : MonoBehaviour
         float minY = Mathf.Min(danceCenterViewportMin.y, danceCenterViewportMax.y);
         float maxY = Mathf.Max(danceCenterViewportMin.y, danceCenterViewportMax.y);
 
-        return vp.x >= minX && vp.x <= maxX && vp.y >= minY && vp.y <= maxY;
+        return vp.x >= minX - 0.01f && vp.x <= maxX + 0.01f && vp.y >= minY - 0.055f && vp.y <= maxY + 0.02f;
     }
 
     private IEnumerator OpenGiftRoutine()
@@ -1730,7 +1743,7 @@ public class Avatar : MonoBehaviour
         {
             PlayAnimation("Idle");
         }
-        SetNameTagVisible(true);
+        SetAvatarVisualsVisible(true);
     }
 
     public void SetCableCarPose(Vector3 worldPos, Quaternion cabinTilt)
@@ -1763,7 +1776,7 @@ public class Avatar : MonoBehaviour
 
         Vector3 houseGatherSpot = gm != null
             ? gm.GetSkiHouseGatherWorldPoint(originalY)
-            : GetAreaWaypoint(0.115f, 0.565f, new Vector3(-14.8f, originalY, 8.3f));
+            : GetAreaWaypoint(0.268f, 0.615f, new Vector3(-16.1f, originalY, 9.5f));
         Vector3 slopeEndSpot = GetAreaWaypoint(skiSlopeEndViewport.x, skiSlopeEndViewport.y, new Vector3(-12.5f, originalY, 4.4f));
 
         // 1. Walk along the snow ground to the base of the building first, then up into the ski house gather spot.
@@ -1795,10 +1808,10 @@ public class Avatar : MonoBehaviour
             agent.enabled = false;
         }
 
-        Vector3 houseStartPos = new Vector3(houseGatherSpot.x, originalY, houseGatherSpot.z);
+        Vector3 houseStartPos = new Vector3(houseGatherSpot.x, houseGatherSpot.y, houseGatherSpot.z);
         transform.position = houseStartPos;
         transform.localRotation = baseRotation;
-        SetNameTagVisible(false);
+        SetAvatarVisualsVisible(false);
         PlayAnimation("Idle");
 
         // 2. Wait in the house until GameManager dispatches the shared cable car cabin and drops everyone off at the slope top.
@@ -1822,10 +1835,10 @@ public class Avatar : MonoBehaviour
             Vector3[] liftPath = new Vector3[]
             {
                 houseStartPos,
-                GetDepthWaypoint(0.135f, 0.680f + skiLiftCableHangOffsetY, 8.5f, new Vector3(-12.5f, originalY + 2.2f, 8.5f)),
-                GetDepthWaypoint(0.425f, 0.720f + skiLiftCableHangOffsetY, 10.5f, new Vector3(-2.0f, originalY + 4.0f, 10.5f)),
-                GetDepthWaypoint(0.714f, 0.760f + skiLiftCableHangOffsetY, 12.0f, new Vector3(11.5f, originalY + 5.5f, 12.0f)),
-                GetDepthWaypoint(0.714f, 0.480f, 12.0f, new Vector3(11.5f, originalY + 2.5f, 12.0f))
+                GetDepthWaypoint(0.300f, 0.600f + skiLiftCableHangOffsetY, 10.5f, new Vector3(-13.0f, originalY + 2.0f, 10.5f)),
+                GetDepthWaypoint(0.440f, 0.670f + skiLiftCableHangOffsetY, 11.8f, new Vector3(-3.5f, originalY + 3.8f, 11.8f)),
+                GetDepthWaypoint(0.660f, 0.870f + skiLiftCableHangOffsetY, 13.5f, new Vector3(9.5f, originalY + 7.2f, 13.5f)),
+                GetDepthWaypoint(0.655f, 0.785f, 13.5f, new Vector3(9.2f, originalY + 5.5f, 13.5f))
             };
 
             IEnumerator rideLift = FollowPolylineRoutine(liftPath, Mathf.Max(1f, skiLiftDuration), 0f, 0f);

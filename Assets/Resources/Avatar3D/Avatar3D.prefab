@@ -169,8 +169,8 @@ MonoBehaviour:
   maxMoveTime: 10
   danceDuration: 10
   danceMoveSpeedMultiplier: 0.85
-  danceCenterViewportMin: {x: 0.265, y: 0.29}
-  danceCenterViewportMax: {x: 0.385, y: 0.405}
+  danceCenterViewportMin: {x: 0.372, y: 0.31}
+  danceCenterViewportMax: {x: 0.462, y: 0.405}
   jointRetargetMinInterval: 0.45
   jointRetargetMaxInterval: 1
   jointSmoothTime: 0.28
@@ -179,7 +179,7 @@ MonoBehaviour:
   snowballSize: 0.28
   snowballFlightDuration: 0.55
   laughHopCount: 4
-  giftPileViewport: {x: 0.84, y: 0.3}
+  giftPileViewport: {x: 0.596, y: 0.356}
   giftBoxSize: 0.42
   giftHoldDuration: 2
   giftShakeDuration: 1
@@ -189,7 +189,7 @@ MonoBehaviour:
   skiDescentMinDuration: 3
   skiDescentMaxDuration: 7
   skiCarveAmplitude: 0.8
-  skiSlopeEndViewport: {x: 0.375, y: 0.275}
+  skiSlopeEndViewport: {x: 0.338, y: 0.431}
   ballTag: SoccerBall
   ballDetectRadius: 8
   ballAttachDistance: 1.5

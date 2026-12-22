@@ -43,10 +43,12 @@ public class GameManager : MonoBehaviour
     [Header("Walkable Area Bounds (3480x768)")]
     public Vector2 targetResolution = new Vector2(3480f, 768f);
     [Range(0f, 0.25f)] public float areaHorizontalMargin = 0.04f;
-    [Range(0f, 0.5f)] public float areaBottomViewportY = 0.26f;
-    [Range(0.1f, 0.9f)] public float areaTopViewportY = 0.38f;
+    [Range(0f, 0.5f)] public float areaBottomViewportY = 0.375f;
+    [Range(0.1f, 0.9f)] public float areaTopViewportY = 0.575f;
     [Tooltip("Dips the walkable snow area right of center (vx 0.44..0.82) along the foreground ridge and carves NavMesh obstacles over the background valley so avatars never float over the distant hills/trees.")]
-    public bool enableValleyDip = true;
+    public bool enableValleyDip = false;
+    [Tooltip("Dips the walkable snow area around the Christmas tree (vx 0.535..0.655) so avatars walk cleanly past the gifts at the base instead of across the tree.")]
+    public bool enableChristmasTreeWalkDip = true;
     public bool rebuildNavMeshOnStart = true;
 
     [Header("Reference Overlay")]
@@ -91,19 +93,19 @@ public class GameManager : MonoBehaviour
     [Range(0f, 45f)]
     public float cableCarFrontTilt = 30f;
     [Tooltip("Viewport coordinate (x, y) at the base/front doorway of the left ski rental house that avatars walk to first before entering or exiting the building.")]
-    public Vector2 skiHouseEntranceViewport = new Vector2(0.115f, 0.38f);
+    public Vector2 skiHouseEntranceViewport = new Vector2(0.288f, 0.457f);
     [Tooltip("Exact viewport coordinate (x, y) inside the left ski rental house where skiers gather before boarding the cable car.")]
-    public Vector2 skiQueueHeadViewport = new Vector2(0.115f, 0.565f);
+    public Vector2 skiQueueHeadViewport = new Vector2(0.268f, 0.615f);
     [Tooltip("Viewport coordinate (x, y) where the cable car exits from the upper area of the left ski rental house onto the overhead cable.")]
-    public Vector2 cableStartViewport = new Vector2(0.135f, 0.680f);
-    [Tooltip("Viewport coordinate (x, y) of the midpoint along the straight overhead cable.")]
-    public Vector2 cableMidPoleViewport = new Vector2(0.425f, 0.720f);
-    [Tooltip("Viewport coordinate (x, y) along the overhead cable right above the ski slope starting point where the cable car stops.")]
-    public Vector2 cableTopPoleViewport = new Vector2(0.714f, 0.760f);
+    public Vector2 cableStartViewport = new Vector2(0.300f, 0.600f);
+    [Tooltip("Viewport coordinate (x, y) of the middle lift pole pulley under the title along the black cable.")]
+    public Vector2 cableMidPoleViewport = new Vector2(0.440f, 0.670f);
+    [Tooltip("Viewport coordinate (x, y) of the top lift pole on the snowy hill along the black cable.")]
+    public Vector2 cableTopPoleViewport = new Vector2(0.660f, 0.870f);
     [Tooltip("When enabled, automatically stops the cable car along the cable line directly above cableSlopeDropViewport.x.")]
-    public bool stopCableCarAboveSkiStart = true;
+    public bool stopCableCarAboveSkiStart = false;
     [Tooltip("Viewport coordinate (x, y) at the top of the ski slope where skiers begin their smooth downhill arc.")]
-    public Vector2 cableSlopeDropViewport = new Vector2(0.714f, 0.480f);
+    public Vector2 cableSlopeDropViewport = new Vector2(0.655f, 0.785f);
 
     [Header("Idle Crowd Management")]
     [Tooltip("Seconds without a WebSocket command before an active avatar returns to the idle pool.")]
@@ -115,30 +117,201 @@ public class GameManager : MonoBehaviour
     [Tooltip("Interval in seconds between swapping one idleOutside group with idleCrowd.")]
     public float idleSwapInterval = 60f;
     [Tooltip("Exact viewport coordinate (x, y) inside the left ski rental house where idleCrowd avatars hide.")]
-    public Vector2 idleCrowdHideViewport = new Vector2(0.115f, 0.565f);
+    public Vector2 idleCrowdHideViewport = new Vector2(0.268f, 0.615f);
 
-    [Header("House Cutout Mask")]
-    [Tooltip("Enables an invisible depth-mask cutout matching the left house outline so avatars disappear smoothly as they step inside.")]
+    [Header("House & Foreground Cutout Masks")]
+    [Tooltip("Enables an invisible depth-mask cutout matching the left ski rental house outline so avatars disappear smoothly as they step inside.")]
     public bool enableHouseCutoutMask = true;
     [Tooltip("Camera-space depth offset behind the doorway floor before the mask clips avatars (keeps avatars walking in front of the house 100% visible).")]
     public float houseMaskDepthBehindDoorway = 0.30f;
     [Tooltip("Viewport-space polygon tracing the left ski rental house silhouette (clockwise). Editable in Inspector and visible in Scene View.")]
     public Vector2[] houseOutlineViewport = new Vector2[]
     {
-        new Vector2(0.083f, 0.370f),
-        new Vector2(0.083f, 0.480f),
-        new Vector2(0.076f, 0.495f),
-        new Vector2(0.118f, 0.705f),
-        new Vector2(0.134f, 0.705f),
-        new Vector2(0.176f, 0.488f),
-        new Vector2(0.171f, 0.468f),
-        new Vector2(0.165f, 0.395f),
-        new Vector2(0.135f, 0.388f)
+        new Vector2(0.218f, 0.435f),
+        new Vector2(0.218f, 0.515f),
+        new Vector2(0.202f, 0.520f),
+        new Vector2(0.202f, 0.720f),
+        new Vector2(0.218f, 0.760f),
+        new Vector2(0.295f, 0.745f),
+        new Vector2(0.322f, 0.600f),
+        new Vector2(0.322f, 0.420f),
+        new Vector2(0.288f, 0.415f),
+        new Vector2(0.245f, 0.415f)
     };
-    [Tooltip("Draws the house cutout polygon outline in the Unity Scene View for easy alignment.")]
+    [Tooltip("Hides avatars/skiers/cable car crossing the top half of the Christmas tree while letting walkers and gift-openers pass in front of the bottom half.")]
+    public bool enableChristmasTreeMask = true;
+    [Tooltip("Camera-space depth of the upper Christmas tree mask plane (behind walkers <=26.9, in front of skiers ~29.1 and cable car ~28.9).")]
+    public float christmasTreeMaskDepth = 27.50f;
+    [Tooltip("Minimum viewport Y of the Christmas tree mask (automatically trims any lower vertices so walkers & gift-openers over the bottom half are never hidden).")]
+    public float christmasTreeMaskMinViewportY = 0.585f;
+    [Tooltip("Minimum camera depth enforced for the Christmas tree mask so ground walkers always stay in front while skiers/cable car pass behind.")]
+    public float christmasTreeMaskMinDepth = 27.50f;
+    public Vector2[] christmasTreeOutlineViewport = new Vector2[]
+    {
+        new Vector2(0.570f, 0.585f),
+        new Vector2(0.576f, 0.625f),
+        new Vector2(0.580f, 0.700f),
+        new Vector2(0.595f, 0.820f),
+        new Vector2(0.612f, 0.700f),
+        new Vector2(0.618f, 0.625f),
+        new Vector2(0.622f, 0.585f)
+    };
+    [Tooltip("Hides avatars crossing behind the foreground houses on the right (including the right-side placeholder area).")]
+    public bool enableRightHousesMask = true;
+    [Tooltip("Camera-space depth of the right foreground houses mask plane (in front of the walkable snow area).")]
+    public float rightHousesMaskDepth = 21.80f;
+    public Vector2[] rightHousesOutlineViewport = new Vector2[]
+    {
+        new Vector2(0.695f, 0.250f),
+        new Vector2(0.695f, 0.440f),
+        new Vector2(0.718f, 0.545f),
+        new Vector2(0.765f, 0.525f),
+        new Vector2(0.790f, 0.455f),
+        new Vector2(0.818f, 0.480f),
+        new Vector2(0.840f, 0.460f),
+        new Vector2(0.858f, 0.520f),
+        new Vector2(0.896f, 0.490f),
+        new Vector2(0.910f, 0.450f),
+        new Vector2(0.910f, 1.000f),
+        new Vector2(1.000f, 1.000f),
+        new Vector2(1.000f, 0.000f),
+        new Vector2(0.910f, 0.000f),
+        new Vector2(0.910f, 0.250f),
+        new Vector2(0.845f, 0.290f),
+        new Vector2(0.785f, 0.285f),
+        new Vector2(0.750f, 0.265f)
+    };
+    [Tooltip("Draws the cutout mask polygon outlines in the Unity Scene View for easy alignment.")]
     public bool showHouseMaskGizmo = true;
 
     private HouseCutoutMask _houseCutoutMask;
+    private HouseCutoutMask _christmasTreeCutoutMask;
+    private HouseCutoutMask _rightHousesCutoutMask;
+
+#if !UNITY_EDITOR
+    private const int ForcedBuildWidth = 3480;
+    private const int ForcedBuildHeight = 768;
+    private int _lastObservedScreenWidth = -1;
+    private int _lastObservedScreenHeight = -1;
+    private FullScreenMode _lastObservedFullScreenMode = FullScreenMode.Windowed;
+    private float _nextResolutionCheckTime = 0f;
+    private int _resolutionEnforceCount = 0;
+
+#if UNITY_STANDALONE_WIN
+    private const int GWL_STYLE = -16;
+    private const int WS_MAXIMIZEBOX = 0x00010000;
+    private const int WS_THICKFRAME = 0x00040000;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_FRAMECHANGED = 0x0020;
+    private const uint SC_SIZE = 0xF000;
+    private const uint SC_MAXIMIZE = 0xF030;
+    private const uint MF_BYCOMMAND = 0x00000000;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetActiveWindow();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetSystemMenu(IntPtr hWnd, bool bRevert);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool DeleteMenu(IntPtr hMenu, uint uPosition, uint uFlags);
+#endif
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+    private static void ForceBuildResolutionOnBoot()
+    {
+        ApplyFixedBuildResolutionStatic(ForcedBuildWidth, ForcedBuildHeight);
+    }
+
+    private static void ApplyFixedBuildResolutionStatic(int width, int height)
+    {
+        if (Screen.width != width || Screen.height != height || Screen.fullScreenMode != FullScreenMode.Windowed)
+        {
+            Screen.SetResolution(width, height, FullScreenMode.Windowed);
+        }
+        LockWindowsWindowNonResizable();
+    }
+
+    private static void LockWindowsWindowNonResizable()
+    {
+#if UNITY_STANDALONE_WIN
+        IntPtr hWnd = GetActiveWindow();
+        if (hWnd == IntPtr.Zero)
+        {
+            hWnd = FindWindow("UnityWndClass", Application.productName);
+        }
+        if (hWnd == IntPtr.Zero)
+        {
+            hWnd = FindWindow("UnityWndClass", null);
+        }
+        if (hWnd == IntPtr.Zero)
+            return;
+
+        int style = GetWindowLong(hWnd, GWL_STYLE);
+        int lockedStyle = style & ~(WS_THICKFRAME | WS_MAXIMIZEBOX);
+        if (lockedStyle != style)
+        {
+            SetWindowLong(hWnd, GWL_STYLE, lockedStyle);
+            SetWindowPos(hWnd, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        }
+
+        IntPtr sysMenu = GetSystemMenu(hWnd, false);
+        if (sysMenu != IntPtr.Zero)
+        {
+            DeleteMenu(sysMenu, SC_SIZE, MF_BYCOMMAND);
+            DeleteMenu(sysMenu, SC_MAXIMIZE, MF_BYCOMMAND);
+        }
+#endif
+    }
+
+    private void GetForcedBuildDimensions(out int width, out int height)
+    {
+        width = targetResolution.x >= 100f ? Mathf.RoundToInt(targetResolution.x) : ForcedBuildWidth;
+        height = targetResolution.y >= 100f ? Mathf.RoundToInt(targetResolution.y) : ForcedBuildHeight;
+    }
+
+    private void EnforceBuildResolution(bool forceApply)
+    {
+        GetForcedBuildDimensions(out int targetW, out int targetH);
+        bool matchesTarget = Screen.width == targetW && Screen.height == targetH && Screen.fullScreenMode == FullScreenMode.Windowed;
+
+        if (forceApply || !matchesTarget)
+        {
+            ApplyFixedBuildResolutionStatic(targetW, targetH);
+            _nextResolutionCheckTime = Time.unscaledTime + 0.25f;
+        }
+        else
+        {
+            LockWindowsWindowNonResizable();
+        }
+
+        _lastObservedScreenWidth = Screen.width;
+        _lastObservedScreenHeight = Screen.height;
+        _lastObservedFullScreenMode = Screen.fullScreenMode;
+    }
+
+    private IEnumerator EnforceBuildResolutionAfterBootRoutine()
+    {
+        yield return null;
+        EnforceBuildResolution(true);
+        yield return new WaitForSecondsRealtime(0.25f);
+        EnforceBuildResolution(false);
+    }
+#endif
 
     private readonly Dictionary<string, long> _knownFileWriteTicks = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Avatar> _avatarDictionary = new Dictionary<string, Avatar>(StringComparer.OrdinalIgnoreCase);
@@ -162,6 +335,10 @@ public class GameManager : MonoBehaviour
         }
         Instance = this;
         DontDestroyOnLoad(gameObject);
+
+#if !UNITY_EDITOR
+        EnforceBuildResolution(true);
+#endif
 
         EnsureIdleGroupContainers();
 
@@ -196,35 +373,101 @@ public class GameManager : MonoBehaviour
 
         SetupHouseCutoutMask();
         SetupValleyDipNavObstacles();
+        SetupChristmasTreeWalkDipNavObstacles();
     }
 
     /// <summary>
     /// Computes the valid walkable viewport Y range [minVy, maxVy] for a given horizontal viewport X,
-    /// dipping smoothly along the foreground snow contour right of center (vx 0.44..0.82) so avatars
-    /// never float over the distant valley and pine trees.
+    /// applying either the valley dip (if enabled) or the Christmas tree walk dip (curving down by the gifts).
     /// </summary>
     public void GetWalkableViewportYBounds(float vx, out float minVy, out float maxVy)
     {
         minVy = areaBottomViewportY;
         maxVy = areaTopViewportY;
 
-        if (!enableValleyDip || vx <= 0.44f || vx >= 0.82f)
+        if (enableValleyDip && vx > 0.44f && vx < 0.82f)
+        {
+            float[] kx = { 0.44f, 0.50f, 0.58f, 0.68f, 0.75f, 0.82f };
+            float[] kTop = { areaTopViewportY, 0.335f, 0.310f, 0.270f, 0.315f, areaTopViewportY };
+            float[] kBot = { areaBottomViewportY, 0.245f, 0.235f, 0.215f, 0.235f, areaBottomViewportY };
+
+            for (int i = 0; i < kx.Length - 1; i++)
+            {
+                if (vx >= kx[i] && vx <= kx[i + 1])
+                {
+                    float t = (vx - kx[i]) / Mathf.Max(0.0001f, kx[i + 1] - kx[i]);
+                    maxVy = Mathf.Min(maxVy, Mathf.Lerp(kTop[i], kTop[i + 1], t));
+                    minVy = Mathf.Min(minVy, Mathf.Lerp(kBot[i], kBot[i + 1], t));
+                    break;
+                }
+            }
+        }
+
+        if (enableChristmasTreeWalkDip && vx > 0.535f && vx < 0.655f)
+        {
+            // Smooth dip around the Christmas tree so avatars pass neatly by the gifts at the base (vy_vis ~0.31..0.35)
+            float[] tx = { 0.535f, 0.560f, 0.596f, 0.632f, 0.655f };
+            float[] tTop = { areaTopViewportY, 0.415f, 0.385f, 0.415f, areaTopViewportY };
+            float[] tBot = { areaBottomViewportY, 0.355f, 0.345f, 0.355f, areaBottomViewportY };
+
+            for (int i = 0; i < tx.Length - 1; i++)
+            {
+                if (vx >= tx[i] && vx <= tx[i + 1])
+                {
+                    float t = (vx - tx[i]) / Mathf.Max(0.0001f, tx[i + 1] - tx[i]);
+                    maxVy = Mathf.Min(maxVy, Mathf.Lerp(tTop[i], tTop[i + 1], t));
+                    minVy = Mathf.Min(minVy, Mathf.Lerp(tBot[i], tBot[i + 1], t));
+                    break;
+                }
+            }
+        }
+    }
+
+    private void SetupChristmasTreeWalkDipNavObstacles()
+    {
+        Transform existing = transform.Find("ChristmasTreeWalkDipObstacles");
+        if (existing != null)
+        {
+            Destroy(existing.gameObject);
+        }
+
+        if (!enableChristmasTreeWalkDip)
             return;
 
-        // Verified foreground ridge knots (in TryGetAreaPoint viewport coordinates, ~0.036 above visual feet)
-        float[] kx = { 0.44f, 0.50f, 0.58f, 0.68f, 0.75f, 0.82f };
-        float[] kTop = { areaTopViewportY, 0.335f, 0.310f, 0.270f, 0.315f, areaTopViewportY };
-        float[] kBot = { areaBottomViewportY, 0.245f, 0.235f, 0.215f, 0.235f, areaBottomViewportY };
+        GameObject root = new GameObject("ChristmasTreeWalkDipObstacles");
+        root.transform.SetParent(transform, false);
 
-        for (int i = 0; i < kx.Length - 1; i++)
+        // Carve 3 invisible NavMeshObstacle boxes over the lower tree footprint behind the gift pile
+        // so avatars walking across the village naturally route around the base of the tree by the gifts.
+        float[] edges = { 0.552f, 0.578f, 0.614f, 0.640f };
+        const float obstacleDepth = 12.0f;
+
+        for (int i = 0; i < edges.Length - 1; i++)
         {
-            if (vx >= kx[i] && vx <= kx[i + 1])
-            {
-                float t = (vx - kx[i]) / Mathf.Max(0.0001f, kx[i + 1] - kx[i]);
-                maxVy = Mathf.Lerp(kTop[i], kTop[i + 1], t);
-                minVy = Mathf.Lerp(kBot[i], kBot[i + 1], t);
-                return;
-            }
+            float vxA = edges[i];
+            float vxB = edges[i + 1];
+            float vxMid = (vxA + vxB) * 0.5f;
+
+            GetWalkableViewportYBounds(vxMid, out _, out float maxVy);
+            if (!TryGetAreaPoint(vxMid, maxVy, -2.18f, out Vector3 frontMid))
+                continue;
+            if (!TryGetAreaPoint(vxA, maxVy, -2.18f, out Vector3 frontA))
+                continue;
+            if (!TryGetAreaPoint(vxB, maxVy, -2.18f, out Vector3 frontB))
+                continue;
+
+            float spanW = Mathf.Max(0.8f, Mathf.Abs(frontB.x - frontA.x) + 0.30f);
+            float frontZ = frontMid.z + 0.20f;
+
+            GameObject obsGo = new GameObject("TreeDipObs_" + i);
+            obsGo.transform.SetParent(root.transform, false);
+            obsGo.transform.position = new Vector3((frontA.x + frontB.x) * 0.5f, frontMid.y + 1.0f, frontZ + obstacleDepth * 0.5f);
+
+            NavMeshObstacle obs = obsGo.AddComponent<NavMeshObstacle>();
+            obs.shape = NavMeshObstacleShape.Box;
+            obs.size = new Vector3(spanW, 4.0f, obstacleDepth);
+            obs.carving = true;
+            obs.carveOnlyStationary = true;
         }
     }
 
@@ -276,54 +519,144 @@ public class GameManager : MonoBehaviour
         }
     }
 
+    private HouseCutoutMask GetOrCreateCutoutMask(string childName, ref HouseCutoutMask slot)
+    {
+        if (slot == null)
+        {
+            Transform existing = transform.Find(childName);
+            if (existing != null)
+            {
+                slot = existing.GetComponent<HouseCutoutMask>();
+            }
+        }
+        if (slot == null)
+        {
+            GameObject maskObj = new GameObject(childName);
+            maskObj.transform.SetParent(transform, false);
+            slot = maskObj.AddComponent<HouseCutoutMask>();
+        }
+        return slot;
+    }
+
+    /// <summary>
+    /// Clips a 2D viewport polygon against the half-plane y >= minY (Sutherland-Hodgman),
+    /// ensuring the Christmas tree mask never extends below the upper half even if an open scene
+    /// still holds an older serialized polygon.
+    /// </summary>
+    private static Vector2[] ClipPolygonAboveY(Vector2[] poly, float minY)
+    {
+        if (poly == null || poly.Length < 3)
+            return poly;
+
+        bool needsClip = false;
+        for (int i = 0; i < poly.Length; i++)
+        {
+            if (poly[i].y < minY - 0.0001f)
+            {
+                needsClip = true;
+                break;
+            }
+        }
+        if (!needsClip)
+            return poly;
+
+        var output = new List<Vector2>(poly.Length + 2);
+        for (int i = 0; i < poly.Length; i++)
+        {
+            Vector2 a = poly[i];
+            Vector2 b = poly[(i + 1) % poly.Length];
+            bool aIn = a.y >= minY;
+            bool bIn = b.y >= minY;
+
+            if (aIn && bIn)
+            {
+                output.Add(b);
+            }
+            else if (aIn && !bIn)
+            {
+                float t = (minY - a.y) / Mathf.Min(-1e-6f, b.y - a.y);
+                output.Add(Vector2.Lerp(a, b, Mathf.Clamp01(t)));
+            }
+            else if (!aIn && bIn)
+            {
+                float t = (minY - a.y) / Mathf.Max(1e-6f, b.y - a.y);
+                output.Add(Vector2.Lerp(a, b, Mathf.Clamp01(t)));
+                output.Add(b);
+            }
+        }
+
+        return output.Count >= 3 ? output.ToArray() : poly;
+    }
+
+    private float GetEffectiveChristmasTreeMaskDepth()
+    {
+        return Mathf.Max(christmasTreeMaskDepth, christmasTreeMaskMinDepth);
+    }
+
     private void SetupHouseCutoutMask()
     {
-        if (_houseCutoutMask == null)
-        {
-            _houseCutoutMask = FindFirstObjectByType<HouseCutoutMask>();
-        }
+        GetOrCreateCutoutMask("HouseCutoutMask", ref _houseCutoutMask)
+            .Configure(houseOutlineViewport, houseMaskDepthBehindDoorway, enableHouseCutoutMask, explicitCameraDepth: -1f);
 
-        if (_houseCutoutMask == null)
-        {
-            GameObject maskObj = new GameObject("HouseCutoutMask");
-            maskObj.transform.SetParent(transform, false);
-            _houseCutoutMask = maskObj.AddComponent<HouseCutoutMask>();
-        }
+        Vector2[] upperTreePoly = ClipPolygonAboveY(christmasTreeOutlineViewport, christmasTreeMaskMinViewportY);
+        GetOrCreateCutoutMask("ChristmasTreeCutoutMask", ref _christmasTreeCutoutMask)
+            .Configure(upperTreePoly, 0f, enableChristmasTreeMask, explicitCameraDepth: GetEffectiveChristmasTreeMaskDepth());
 
-        _houseCutoutMask.Configure(houseOutlineViewport, houseMaskDepthBehindDoorway, enableHouseCutoutMask);
+        GetOrCreateCutoutMask("RightHousesCutoutMask", ref _rightHousesCutoutMask)
+            .Configure(rightHousesOutlineViewport, 0f, enableRightHousesMask, explicitCameraDepth: rightHousesMaskDepth);
     }
 
     private void OnValidate()
     {
-        if (Application.isPlaying && _houseCutoutMask != null)
+        if (Application.isPlaying)
         {
-            _houseCutoutMask.Configure(houseOutlineViewport, houseMaskDepthBehindDoorway, enableHouseCutoutMask);
+            if (_houseCutoutMask != null)
+                _houseCutoutMask.Configure(houseOutlineViewport, houseMaskDepthBehindDoorway, enableHouseCutoutMask, explicitCameraDepth: -1f);
+            if (_christmasTreeCutoutMask != null)
+            {
+                Vector2[] upperTreePoly = ClipPolygonAboveY(christmasTreeOutlineViewport, christmasTreeMaskMinViewportY);
+                _christmasTreeCutoutMask.Configure(upperTreePoly, 0f, enableChristmasTreeMask, explicitCameraDepth: GetEffectiveChristmasTreeMaskDepth());
+            }
+            if (_rightHousesCutoutMask != null)
+                _rightHousesCutoutMask.Configure(rightHousesOutlineViewport, 0f, enableRightHousesMask, explicitCameraDepth: rightHousesMaskDepth);
+        }
+    }
+
+    private static void DrawMaskGizmoPolygon(Camera cam, Vector2[] poly, float depth)
+    {
+        if (poly == null || poly.Length < 3)
+            return;
+
+        for (int i = 0; i < poly.Length; i++)
+        {
+            Vector2 vpA = poly[i];
+            Vector2 vpB = poly[(i + 1) % poly.Length];
+            Vector3 ptA = cam.ViewportToWorldPoint(new Vector3(vpA.x, vpA.y, depth));
+            Vector3 ptB = cam.ViewportToWorldPoint(new Vector3(vpB.x, vpB.y, depth));
+            Gizmos.DrawLine(ptA, ptB);
         }
     }
 
     private void OnDrawGizmos()
     {
-        if (!showHouseMaskGizmo || houseOutlineViewport == null || houseOutlineViewport.Length < 3)
+        if (!showHouseMaskGizmo)
             return;
 
         Camera cam = Camera.main;
         if (cam == null)
             return;
 
-        float gizmoDepth = 24.30f;
         Gizmos.color = new Color(0.15f, 0.95f, 1.0f, 0.9f);
-        for (int i = 0; i < houseOutlineViewport.Length; i++)
-        {
-            Vector2 vpA = houseOutlineViewport[i];
-            Vector2 vpB = houseOutlineViewport[(i + 1) % houseOutlineViewport.Length];
-            Vector3 ptA = cam.ViewportToWorldPoint(new Vector3(vpA.x, vpA.y, gizmoDepth));
-            Vector3 ptB = cam.ViewportToWorldPoint(new Vector3(vpB.x, vpB.y, gizmoDepth));
-            Gizmos.DrawLine(ptA, ptB);
-        }
+        if (enableHouseCutoutMask) DrawMaskGizmoPolygon(cam, houseOutlineViewport, 25.35f);
+        if (enableChristmasTreeMask) DrawMaskGizmoPolygon(cam, ClipPolygonAboveY(christmasTreeOutlineViewport, christmasTreeMaskMinViewportY), GetEffectiveChristmasTreeMaskDepth());
+        if (enableRightHousesMask) DrawMaskGizmoPolygon(cam, rightHousesOutlineViewport, rightHousesMaskDepth);
     }
 
     void Start()
     {
+#if !UNITY_EDITOR
+        StartCoroutine(EnforceBuildResolutionAfterBootRoutine());
+#endif
         TryAddExistingAvatars();
         StartCoroutine(FolderWatcher());
         StartCoroutine(SkiLiftBatchWatcher());
@@ -333,6 +666,33 @@ public class GameManager : MonoBehaviour
 
     public void Update()
     {
+#if !UNITY_EDITOR
+        if (Time.unscaledTime >= _nextResolutionCheckTime)
+        {
+            bool changed = Screen.width != _lastObservedScreenWidth
+                || Screen.height != _lastObservedScreenHeight
+                || Screen.fullScreenMode != _lastObservedFullScreenMode;
+            if (changed)
+            {
+                _lastObservedScreenWidth = Screen.width;
+                _lastObservedScreenHeight = Screen.height;
+                _lastObservedFullScreenMode = Screen.fullScreenMode;
+
+                GetForcedBuildDimensions(out int targetW, out int targetH);
+                bool matchesTarget = Screen.width == targetW && Screen.height == targetH && Screen.fullScreenMode == FullScreenMode.Windowed;
+                if (!matchesTarget && _resolutionEnforceCount < 8)
+                {
+                    _resolutionEnforceCount++;
+                    EnforceBuildResolution(true);
+                }
+                else if (matchesTarget)
+                {
+                    _resolutionEnforceCount = 0;
+                    LockWindowsWindowNonResizable();
+                }
+            }
+        }
+#endif
         if (Input.GetKeyDown(KeyCode.T) && activeAvatars.Count > 1)
         {
             activeAvatars.RemoveRange(0, activeAvatars.Count / 2);
@@ -1362,7 +1722,7 @@ public class GameManager : MonoBehaviour
             midVp,
             endVp
         };
-        float[] zNodes = new float[] { 8.5f, 10.5f, 12.5f };
+        float[] zNodes = new float[] { 10.5f, 11.8f, 13.5f };
 
         float[] cumVpLengths = new float[vpNodes.Length];
         float totalVpLength = 0f;
@@ -1373,9 +1733,9 @@ public class GameManager : MonoBehaviour
         }
         totalVpLength = Mathf.Max(0.0001f, totalVpLength);
 
-        Vector3 startWorldPos = GetCableDepthPoint(vpNodes[0].x, vpNodes[0].y, zNodes[0], new Vector3(-12.5f, 1.4f, 8.5f));
-        Vector3 topWorldPos = GetCableDepthPoint(vpNodes[2].x, vpNodes[2].y, zNodes[2], new Vector3(24.0f, 6.2f, 12.5f));
-        Vector3 dropSpot = GetCableDepthPoint(cableSlopeDropViewport.x, cableSlopeDropViewport.y, 12.0f, new Vector3(11.5f, 1.8f, 12.0f));
+        Vector3 startWorldPos = GetCableDepthPoint(vpNodes[0].x, vpNodes[0].y, zNodes[0], new Vector3(-13.0f, 1.2f, 10.5f));
+        Vector3 topWorldPos = GetCableDepthPoint(vpNodes[2].x, vpNodes[2].y, zNodes[2], new Vector3(9.5f, 7.2f, 13.5f));
+        Vector3 dropSpot = GetCableDepthPoint(cableSlopeDropViewport.x, cableSlopeDropViewport.y, 13.5f, new Vector3(9.2f, 5.5f, 13.5f));
 
         GameObject cabin = AvatarPropsHelper.CreateCableCarCabin(startWorldPos, cableCarScale, out float cabinFloorOffsetY);
         _activeCableCars.Add(cabin);

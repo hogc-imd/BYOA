@@ -23,7 +23,8 @@ public class HouseCutoutMask : MonoBehaviour
 
     private Vector2[] _outlineViewport;
     private float _depthBehindDoorway = 0.30f;
-    private float _fallbackCameraDepth = 24.30f;
+    private float _explicitCameraDepth = -1f;
+    private float _fallbackCameraDepth = 25.35f;
     private bool _maskEnabled = true;
 
     private float _lastAspect = -1f;
@@ -33,10 +34,11 @@ public class HouseCutoutMask : MonoBehaviour
     private bool _lastPreviewMode;
     private Texture _lastPreviewTex;
 
-    public void Configure(Vector2[] outlineViewport, float depthBehindDoorway, bool maskEnabled)
+    public void Configure(Vector2[] outlineViewport, float depthBehindDoorway, bool maskEnabled, float explicitCameraDepth = -1f)
     {
         _outlineViewport = outlineViewport;
         _depthBehindDoorway = depthBehindDoorway;
+        _explicitCameraDepth = explicitCameraDepth;
         _maskEnabled = maskEnabled;
 
         EnsureComponents();
@@ -157,6 +159,11 @@ public class HouseCutoutMask : MonoBehaviour
 
     private float ComputeMaskCameraDepth(Camera cam)
     {
+        if (_explicitCameraDepth > cam.nearClipPlane + 0.5f)
+        {
+            return _explicitCameraDepth;
+        }
+
         GameManager gm = GameManager.Instance;
         if (gm != null)
         {
