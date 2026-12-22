@@ -3223,6 +3223,7 @@ MonoBehaviour:
   areaHorizontalMargin: 0.04
   areaBottomViewportY: 0.26
   areaTopViewportY: 0.38
+  enableValleyDip: 1
   rebuildNavMeshOnStart: 1
   referenceBackground: {fileID: 9900000001}
   showReferenceBackground: 1
@@ -3237,10 +3238,11 @@ MonoBehaviour:
   cableCarFrontTilt: 30
   skiHouseEntranceViewport: {x: 0.115, y: 0.38}
   skiQueueHeadViewport: {x: 0.115, y: 0.565}
-  cableStartViewport: {x: 0.135, y: 0.67}
-  cableMidPoleViewport: {x: 0.388, y: 0.625}
-  cableTopPoleViewport: {x: 0.883, y: 0.945}
-  cableSlopeDropViewport: {x: 0.875, y: 0.84}
+  cableStartViewport: {x: 0.135, y: 0.68}
+  cableMidPoleViewport: {x: 0.425, y: 0.72}
+  cableTopPoleViewport: {x: 0.714, y: 0.76}
+  stopCableCarAboveSkiStart: 1
+  cableSlopeDropViewport: {x: 0.714, y: 0.48}
   commandIdleTimeout: 60
   idleOutsideGroupCount: 3
   idleOutsideGroupSize: 10

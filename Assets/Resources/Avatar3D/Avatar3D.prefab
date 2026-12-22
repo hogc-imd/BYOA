@@ -189,7 +189,7 @@ MonoBehaviour:
   skiDescentMinDuration: 3
   skiDescentMaxDuration: 7
   skiCarveAmplitude: 0.8
-  skiSlopeEndViewport: {x: 0.125, y: 0.33}
+  skiSlopeEndViewport: {x: 0.375, y: 0.275}
   ballTag: SoccerBall
   ballDetectRadius: 8
   ballAttachDistance: 1.5

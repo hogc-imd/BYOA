@@ -45,6 +45,8 @@ public class GameManager : MonoBehaviour
     [Range(0f, 0.25f)] public float areaHorizontalMargin = 0.04f;
     [Range(0f, 0.5f)] public float areaBottomViewportY = 0.26f;
     [Range(0.1f, 0.9f)] public float areaTopViewportY = 0.38f;
+    [Tooltip("Dips the walkable snow area right of center (vx 0.44..0.82) along the foreground ridge and carves NavMesh obstacles over the background valley so avatars never float over the distant hills/trees.")]
+    public bool enableValleyDip = true;
     public bool rebuildNavMeshOnStart = true;
 
     [Header("Reference Overlay")]
@@ -93,13 +95,15 @@ public class GameManager : MonoBehaviour
     [Tooltip("Exact viewport coordinate (x, y) inside the left ski rental house where skiers gather before boarding the cable car.")]
     public Vector2 skiQueueHeadViewport = new Vector2(0.115f, 0.565f);
     [Tooltip("Viewport coordinate (x, y) where the cable car exits from the upper area of the left ski rental house onto the overhead cable.")]
-    public Vector2 cableStartViewport = new Vector2(0.135f, 0.67f);
-    [Tooltip("Viewport coordinate (x, y) of the middle ski lift support pole pulley along the cable.")]
-    public Vector2 cableMidPoleViewport = new Vector2(0.388f, 0.625f);
-    [Tooltip("Viewport coordinate (x, y) of the top mountain cable support pole.")]
-    public Vector2 cableTopPoleViewport = new Vector2(0.883f, 0.945f);
-    [Tooltip("Viewport coordinate (x, y) at the top of the ski slope where the cable car drops off riders.")]
-    public Vector2 cableSlopeDropViewport = new Vector2(0.875f, 0.840f);
+    public Vector2 cableStartViewport = new Vector2(0.135f, 0.680f);
+    [Tooltip("Viewport coordinate (x, y) of the midpoint along the straight overhead cable.")]
+    public Vector2 cableMidPoleViewport = new Vector2(0.425f, 0.720f);
+    [Tooltip("Viewport coordinate (x, y) along the overhead cable right above the ski slope starting point where the cable car stops.")]
+    public Vector2 cableTopPoleViewport = new Vector2(0.714f, 0.760f);
+    [Tooltip("When enabled, automatically stops the cable car along the cable line directly above cableSlopeDropViewport.x.")]
+    public bool stopCableCarAboveSkiStart = true;
+    [Tooltip("Viewport coordinate (x, y) at the top of the ski slope where skiers begin their smooth downhill arc.")]
+    public Vector2 cableSlopeDropViewport = new Vector2(0.714f, 0.480f);
 
     [Header("Idle Crowd Management")]
     [Tooltip("Seconds without a WebSocket command before an active avatar returns to the idle pool.")]
@@ -191,6 +195,85 @@ public class GameManager : MonoBehaviour
         }
 
         SetupHouseCutoutMask();
+        SetupValleyDipNavObstacles();
+    }
+
+    /// <summary>
+    /// Computes the valid walkable viewport Y range [minVy, maxVy] for a given horizontal viewport X,
+    /// dipping smoothly along the foreground snow contour right of center (vx 0.44..0.82) so avatars
+    /// never float over the distant valley and pine trees.
+    /// </summary>
+    public void GetWalkableViewportYBounds(float vx, out float minVy, out float maxVy)
+    {
+        minVy = areaBottomViewportY;
+        maxVy = areaTopViewportY;
+
+        if (!enableValleyDip || vx <= 0.44f || vx >= 0.82f)
+            return;
+
+        // Verified foreground ridge knots (in TryGetAreaPoint viewport coordinates, ~0.036 above visual feet)
+        float[] kx = { 0.44f, 0.50f, 0.58f, 0.68f, 0.75f, 0.82f };
+        float[] kTop = { areaTopViewportY, 0.335f, 0.310f, 0.270f, 0.315f, areaTopViewportY };
+        float[] kBot = { areaBottomViewportY, 0.245f, 0.235f, 0.215f, 0.235f, areaBottomViewportY };
+
+        for (int i = 0; i < kx.Length - 1; i++)
+        {
+            if (vx >= kx[i] && vx <= kx[i + 1])
+            {
+                float t = (vx - kx[i]) / Mathf.Max(0.0001f, kx[i + 1] - kx[i]);
+                maxVy = Mathf.Lerp(kTop[i], kTop[i + 1], t);
+                minVy = Mathf.Lerp(kBot[i], kBot[i + 1], t);
+                return;
+            }
+        }
+    }
+
+    private void SetupValleyDipNavObstacles()
+    {
+        Transform existing = transform.Find("ValleyDipNavObstacles");
+        if (existing != null)
+        {
+            Destroy(existing.gameObject);
+        }
+
+        if (!enableValleyDip)
+            return;
+
+        GameObject root = new GameObject("ValleyDipNavObstacles");
+        root.transform.SetParent(transform, false);
+
+        // Carve 6 invisible NavMeshObstacle boxes directly behind the dipped snow ridge (vx 0.46..0.80)
+        // so NavMeshAgents walking between left and right automatically dip down along the foreground snow.
+        float[] edges = { 0.46f, 0.51f, 0.57f, 0.63f, 0.69f, 0.74f, 0.80f };
+        const float obstacleDepth = 12.0f;
+
+        for (int i = 0; i < edges.Length - 1; i++)
+        {
+            float vxA = edges[i];
+            float vxB = edges[i + 1];
+            float vxMid = (vxA + vxB) * 0.5f;
+
+            GetWalkableViewportYBounds(vxMid, out _, out float maxVy);
+            if (!TryGetAreaPoint(vxMid, maxVy, -2.18f, out Vector3 ridgeMid))
+                continue;
+            if (!TryGetAreaPoint(vxA, maxVy, -2.18f, out Vector3 ridgeA))
+                continue;
+            if (!TryGetAreaPoint(vxB, maxVy, -2.18f, out Vector3 ridgeB))
+                continue;
+
+            float spanW = Mathf.Max(1.0f, Mathf.Abs(ridgeB.x - ridgeA.x) + 0.45f);
+            float frontZ = ridgeMid.z + 0.25f;
+
+            GameObject obsGo = new GameObject("ValleyDipObs_" + i);
+            obsGo.transform.SetParent(root.transform, false);
+            obsGo.transform.position = new Vector3((ridgeA.x + ridgeB.x) * 0.5f, ridgeMid.y + 1.0f, frontZ + obstacleDepth * 0.5f);
+
+            NavMeshObstacle obs = obsGo.AddComponent<NavMeshObstacle>();
+            obs.shape = NavMeshObstacleShape.Box;
+            obs.size = new Vector3(spanW, 4.0f, obstacleDepth);
+            obs.carving = true;
+            obs.carveOnlyStationary = true;
+        }
     }
 
     private void SetupHouseCutoutMask()
@@ -439,7 +522,8 @@ public class GameManager : MonoBehaviour
     public bool TryGetRandomWalkablePoint(float planeY, out Vector3 worldPoint)
     {
         float vx = UnityEngine.Random.Range(areaHorizontalMargin, 1f - areaHorizontalMargin);
-        float vy = UnityEngine.Random.Range(areaBottomViewportY, areaTopViewportY);
+        GetWalkableViewportYBounds(vx, out float minVy, out float maxVy);
+        float vy = UnityEngine.Random.Range(minVy, maxVy);
         return TryGetAreaPoint(vx, vy, planeY, out worldPoint);
     }
 
@@ -1260,13 +1344,25 @@ public class GameManager : MonoBehaviour
 
         // Interpolate linearly in viewport space so the cabin tip rides dead-on the straight cable line
         // despite camera perspective and pitch.
+        Vector2 startVp = cableStartViewport;
+        Vector2 midVp = cableMidPoleViewport;
+        Vector2 endVp = cableTopPoleViewport;
+
+        if (stopCableCarAboveSkiStart && cableTopPoleViewport.x > cableStartViewport.x + 0.05f)
+        {
+            float targetX = Mathf.Clamp(cableSlopeDropViewport.x, cableStartViewport.x + 0.05f, cableTopPoleViewport.x);
+            float tStop = Mathf.InverseLerp(cableStartViewport.x, cableTopPoleViewport.x, targetX);
+            endVp = new Vector2(targetX, Mathf.Lerp(cableStartViewport.y, cableTopPoleViewport.y, tStop));
+            midVp = Vector2.Lerp(startVp, endVp, 0.5f);
+        }
+
         Vector2[] vpNodes = new Vector2[]
         {
-            cableStartViewport,
-            cableMidPoleViewport,
-            cableTopPoleViewport
+            startVp,
+            midVp,
+            endVp
         };
-        float[] zNodes = new float[] { 8.5f, 11.0f, 14.0f };
+        float[] zNodes = new float[] { 8.5f, 10.5f, 12.5f };
 
         float[] cumVpLengths = new float[vpNodes.Length];
         float totalVpLength = 0f;
@@ -1278,8 +1374,8 @@ public class GameManager : MonoBehaviour
         totalVpLength = Mathf.Max(0.0001f, totalVpLength);
 
         Vector3 startWorldPos = GetCableDepthPoint(vpNodes[0].x, vpNodes[0].y, zNodes[0], new Vector3(-12.5f, 1.4f, 8.5f));
-        Vector3 topWorldPos = GetCableDepthPoint(vpNodes[2].x, vpNodes[2].y, zNodes[2], new Vector3(14.0f, 9.5f, 14.0f));
-        Vector3 dropSpot = GetCableDepthPoint(cableSlopeDropViewport.x, cableSlopeDropViewport.y, zNodes[2], new Vector3(13.5f, 9.0f, 14.0f));
+        Vector3 topWorldPos = GetCableDepthPoint(vpNodes[2].x, vpNodes[2].y, zNodes[2], new Vector3(24.0f, 6.2f, 12.5f));
+        Vector3 dropSpot = GetCableDepthPoint(cableSlopeDropViewport.x, cableSlopeDropViewport.y, 12.0f, new Vector3(11.5f, 1.8f, 12.0f));
 
         GameObject cabin = AvatarPropsHelper.CreateCableCarCabin(startWorldPos, cableCarScale, out float cabinFloorOffsetY);
         _activeCableCars.Add(cabin);

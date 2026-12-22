@@ -123,7 +123,7 @@ public class Avatar : MonoBehaviour
     [SerializeField] private float skiCarveAmplitude = 0.8f;
 
     [Tooltip("Viewport position (x, y) in front of the left ski rental house where the ski slope ends.")]
-    [SerializeField] private Vector2 skiSlopeEndViewport = new Vector2(0.125f, 0.33f);
+    [SerializeField] private Vector2 skiSlopeEndViewport = new Vector2(0.375f, 0.275f);
 
     [Header("Soccer Ball Settings")]
     [SerializeField] private string ballTag = "SoccerBall";
@@ -934,6 +934,50 @@ public class Avatar : MonoBehaviour
     }
 
     /// <summary>
+    /// Samples a smooth cubic Bezier arc along the painted mountain ski slope from the top drop point
+    /// (0.714, 0.480) down to the snow ground at slopeEndSpot (0.375, 0.275 -> feet at vy ~0.242).
+    /// </summary>
+    private Vector3[] BuildSkiSlopeArcPoints(Vector3 startPos, Vector3 slopeEndSpot, bool onlyBelowStartY)
+    {
+        Vector2 p0 = new Vector2(0.714f, 0.480f);
+        Vector2 p1 = new Vector2(0.605f, 0.415f);
+        Vector2 p2 = new Vector2(0.485f, 0.262f);
+        Vector2 p3 = new Vector2(0.375f, 0.242f);
+
+        const int steps = 12;
+        float startZ = Mathf.Max(startPos.z, slopeEndSpot.z + 1.5f);
+        var pts = new System.Collections.Generic.List<Vector3>(steps + 2) { startPos };
+
+        for (int i = 1; i < steps; i++)
+        {
+            float t = i / (float)steps;
+            float u = 1f - t;
+            Vector2 vp = (u * u * u) * p0
+                       + (3f * u * u * t) * p1
+                       + (3f * u * t * t) * p2
+                       + (t * t * t) * p3;
+
+            float worldZ = Mathf.Lerp(startZ, slopeEndSpot.z, t);
+            Vector3 fallback = Vector3.Lerp(startPos, slopeEndSpot, t);
+            Vector3 wp = GetDepthWaypoint(vp.x, vp.y, worldZ, fallback);
+
+            // Ensure smooth monotonic descent onto the snow floor height
+            if (wp.y < slopeEndSpot.y)
+            {
+                wp.y = slopeEndSpot.y;
+            }
+
+            if (!onlyBelowStartY || wp.y < startPos.y - 0.15f)
+            {
+                pts.Add(wp);
+            }
+        }
+
+        pts.Add(new Vector3(slopeEndSpot.x, slopeEndSpot.y, slopeEndSpot.z));
+        return pts.ToArray();
+    }
+
+    /// <summary>
     /// Walks down the mountain from the current elevated position to the snow ground without ski gear or carving.
     /// </summary>
     private IEnumerator WalkDownMountainToGroundRoutine(Vector3 slopeEndSpot)
@@ -947,27 +991,11 @@ public class Avatar : MonoBehaviour
         transform.localRotation = baseRotation;
         PlayAnimation("Walk");
 
-        // Build remaining downhill waypoints below the avatar's current height down to slopeEndSpot in front of the left house.
-        Vector3[] fullMidpoints = new Vector3[]
-        {
-            GetDepthWaypoint(0.68f, 0.58f, 11.5f, new Vector3(7f, originalY + 5f, 11.5f)),
-            GetDepthWaypoint(0.48f, 0.44f, 9.0f, new Vector3(-1f, originalY + 2.8f, 9.0f)),
-            GetDepthWaypoint(0.28f, 0.36f, 6.5f, new Vector3(-8f, originalY + 1.0f, 6.5f)),
-        };
-
-        var walkPoints = new System.Collections.Generic.List<Vector3> { transform.position };
-        float currentY = transform.position.y;
-        for (int i = 0; i < fullMidpoints.Length; i++)
-        {
-            if (fullMidpoints[i].y < currentY - 0.35f)
-            {
-                walkPoints.Add(fullMidpoints[i]);
-            }
-        }
-        walkPoints.Add(new Vector3(slopeEndSpot.x, originalY, slopeEndSpot.z));
+        // Follow the remaining smooth downhill Bezier arc below the avatar's current height down to slopeEndSpot.
+        Vector3[] walkPoints = BuildSkiSlopeArcPoints(transform.position, slopeEndSpot, onlyBelowStartY: true);
 
         float pathLength = 0f;
-        for (int i = 1; i < walkPoints.Count; i++)
+        for (int i = 1; i < walkPoints.Length; i++)
         {
             pathLength += Vector3.Distance(walkPoints[i - 1], walkPoints[i]);
         }
@@ -976,7 +1004,7 @@ public class Avatar : MonoBehaviour
         float walkDuration = Mathf.Clamp(pathLength / walkSpeed, 0.8f, 5.5f);
 
         // Zero carve amplitude and zero ski lean so the avatar walks upright down to the ground.
-        IEnumerator walkDown = FollowPolylineRoutine(walkPoints.ToArray(), walkDuration, 0f, 0f);
+        IEnumerator walkDown = FollowPolylineRoutine(walkPoints, walkDuration, 0f, 0f);
         while (walkDown.MoveNext())
         {
             yield return walkDown.Current;
@@ -1794,10 +1822,10 @@ public class Avatar : MonoBehaviour
             Vector3[] liftPath = new Vector3[]
             {
                 houseStartPos,
-                GetDepthWaypoint(0.20f, 0.445f + skiLiftCableHangOffsetY, 8.5f, new Vector3(-10f, originalY + 2.2f, 8.5f)),
-                GetDepthWaypoint(0.388f, 0.62f + skiLiftCableHangOffsetY, 11.0f, new Vector3(-4f, originalY + 5.0f, 11.0f)),
-                GetDepthWaypoint(0.883f, 0.94f + skiLiftCableHangOffsetY, 14.0f, new Vector3(14f, originalY + 9.5f, 14.0f)),
-                GetDepthWaypoint(0.875f, 0.84f, 14.0f, new Vector3(13.5f, originalY + 9.0f, 14.0f))
+                GetDepthWaypoint(0.135f, 0.680f + skiLiftCableHangOffsetY, 8.5f, new Vector3(-12.5f, originalY + 2.2f, 8.5f)),
+                GetDepthWaypoint(0.425f, 0.720f + skiLiftCableHangOffsetY, 10.5f, new Vector3(-2.0f, originalY + 4.0f, 10.5f)),
+                GetDepthWaypoint(0.714f, 0.760f + skiLiftCableHangOffsetY, 12.0f, new Vector3(11.5f, originalY + 5.5f, 12.0f)),
+                GetDepthWaypoint(0.714f, 0.480f, 12.0f, new Vector3(11.5f, originalY + 2.5f, 12.0f))
             };
 
             IEnumerator rideLift = FollowPolylineRoutine(liftPath, Mathf.Max(1f, skiLiftDuration), 0f, 0f);
@@ -1830,19 +1858,12 @@ public class Avatar : MonoBehaviour
         }
         EquipSkiGear();
 
-        // 4. Ski down from the top of the slope to in front of the ski rental house (3s to 7s).
+        // 4. Ski down the smooth curved slope arc from the mountain hillside down to the snow ground (3s to 7s).
         float minDown = Mathf.Min(skiDescentMinDuration, skiDescentMaxDuration);
         float maxDown = Mathf.Max(skiDescentMinDuration, skiDescentMaxDuration);
         float descentDuration = Random.Range(Mathf.Max(1f, minDown), Mathf.Max(1f, maxDown));
 
-        Vector3[] skiPath = new Vector3[]
-        {
-            transform.position,
-            GetDepthWaypoint(0.68f, 0.58f, 11.5f, new Vector3(7f, originalY + 5f, 11.5f)),
-            GetDepthWaypoint(0.48f, 0.44f, 9.0f, new Vector3(-1f, originalY + 2.8f, 9.0f)),
-            GetDepthWaypoint(0.28f, 0.36f, 6.5f, new Vector3(-8f, originalY + 1.0f, 6.5f)),
-            slopeEndSpot
-        };
+        Vector3[] skiPath = BuildSkiSlopeArcPoints(transform.position, slopeEndSpot, onlyBelowStartY: false);
 
         IEnumerator skiDown = FollowPolylineRoutine(skiPath, descentDuration, skiCarveAmplitude, 12f);
         while (skiDown.MoveNext())
