@@ -163,6 +163,11 @@ public class GameManager : MonoBehaviour
         Instance = this;
         DontDestroyOnLoad(gameObject);
 
+#if !UNITY_EDITOR
+        Application.runInBackground = true;
+        EnforceBuildResolution();
+#endif
+
         EnsureIdleGroupContainers();
 
         folderPath = ResolveAvatarFolderPath();
@@ -331,8 +336,27 @@ public class GameManager : MonoBehaviour
         StartCoroutine(IdleGroupSwapWatcher());
     }
 
+    private float _nextResolutionCheckTime;
+
+    private void EnforceBuildResolution()
+    {
+        int targetW = Mathf.Max(640, Mathf.RoundToInt(targetResolution.x));
+        int targetH = Mathf.Max(240, Mathf.RoundToInt(targetResolution.y));
+        if (Screen.width != targetW || Screen.height != targetH || Screen.fullScreenMode != FullScreenMode.Windowed)
+        {
+            Screen.SetResolution(targetW, targetH, FullScreenMode.Windowed);
+        }
+    }
+
     public void Update()
     {
+#if !UNITY_EDITOR
+        if (Time.unscaledTime >= _nextResolutionCheckTime)
+        {
+            _nextResolutionCheckTime = Time.unscaledTime + 1.0f;
+            EnforceBuildResolution();
+        }
+#endif
         if (Input.GetKeyDown(KeyCode.T) && activeAvatars.Count > 1)
         {
             activeAvatars.RemoveRange(0, activeAvatars.Count / 2);
