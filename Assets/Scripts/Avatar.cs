@@ -153,6 +153,7 @@ public class Avatar : MonoBehaviour
     public string avatarName;
     public string avatarId;
     public string avatarFileName;
+    [NonSerialized] public string avatarSourceFilePath;
 
     [NonSerialized] public NavMeshAgent agent;
     [NonSerialized] public Avatar3DRig rig3D;
@@ -213,6 +214,7 @@ public class Avatar : MonoBehaviour
     private float skiLiftLaunchDelay;
 
     public bool IsWaitingInCableCar => isSkiingActive && inCableCarCabin;
+    public bool IsSkiingActive => isSkiingActive;
     public bool IsSkiingOnSlope => isSkiingActive && skiLiftBoarded && !inCableCarCabin;
     public bool IsReturningForSwap => isReturningForSwap;
     public bool IsHiddenInHouse => isHiddenInCrowd || (isSkiingActive && !skiLiftBoarded && !inCableCarCabin && (agent == null || !agent.enabled));
@@ -280,6 +282,10 @@ public class Avatar : MonoBehaviour
         {
             avatar3D.BindCalibrationBones();
             avatar3D.SnapFaceCamera();
+        }
+        if (isHiddenInCrowd)
+        {
+            SetHiddenInHousePerformanceMode(true);
         }
     }
 
@@ -447,10 +453,23 @@ public class Avatar : MonoBehaviour
         }
     }
 
+    private void SetHiddenInHousePerformanceMode(bool hidden)
+    {
+        if (rend != null)
+        {
+            rend.enabled = !hidden;
+        }
+        if (avatar3D != null)
+        {
+            avatar3D.enabled = !hidden;
+        }
+    }
+
     private void EnsureOutOfHideSpot()
     {
         StopSleepZzz();
         SetNameTagVisible(true);
+        SetHiddenInHousePerformanceMode(false);
 
         if (!isHiddenInCrowd)
             return;
@@ -487,6 +506,7 @@ public class Avatar : MonoBehaviour
         transform.position = new Vector3(exactHidePoint.x, originalY, exactHidePoint.z);
         transform.localRotation = baseRotation;
         SetNameTagVisible(false);
+        StopSleepZzz();
         if (avatar3D != null)
         {
             avatar3D.SetState(Avatar3DAnimState.Sleep, forceFaceCamera: true);
@@ -495,7 +515,8 @@ public class Avatar : MonoBehaviour
         {
             PlayAnimation("Idle");
         }
-        StartSleepZzz();
+        // Disable skinning/rendering and bone animation while completely hidden behind the house mask.
+        SetHiddenInHousePerformanceMode(true);
     }
 
     private void StartSleepZzz()
@@ -678,12 +699,19 @@ public class Avatar : MonoBehaviour
     {
         yield return StartCoroutine(WaitAndWalkToHouseRoutine(exactHidePoint, () => crowdState == AvatarCrowdState.IdleCrowd));
 
-        if (crowdState == AvatarCrowdState.IdleCrowd)
-        {
-            ParkAtExactHidePoint(exactHidePoint);
-        }
-
         hideInCrowdCoroutine = null;
+
+        if (crowdState == AvatarCrowdState.IdleCrowd && !isSkiingActive)
+        {
+            if (GameManager.Instance != null)
+            {
+                GameManager.Instance.CompleteIdleDespawnAtHouse(this);
+            }
+            else
+            {
+                ParkAtExactHidePoint(exactHidePoint);
+            }
+        }
     }
 
     private void StartRandomBehaviorLoop()
