@@ -83,8 +83,10 @@ public class GameManager : MonoBehaviour
     public float skiLiftBatchInterval = 8f;
     [Tooltip("Small stagger in seconds when dropping riders out of the cable car at the top of the slope.")]
     public float skiLiftBatchStagger = 0.08f;
-    [Tooltip("Duration (in seconds) of the cable car ride along the cables from the house to the top of the slope.")]
+    [Tooltip("Duration (in seconds) of the cable car ride along the cables from the house to the drop-off point above the ski slope.")]
     public float cableCarRideDuration = 10f;
+    [Tooltip("Seconds the cable car pauses above the ski start point while avatars drop off before continuing off-screen along the cable.")]
+    public float cableCarDropStopDuration = 1f;
     [Tooltip("Scale multiplier for the procedural cable car cabin.")]
     public float cableCarScale = 1.0f;
     [Tooltip("Forward pitch (degrees) tilting the cable car cabin toward the camera so avatars inside are clearly visible.")]
@@ -1474,8 +1476,32 @@ public class GameManager : MonoBehaviour
             }
         }
 
-        // Brief arrival pause at the top platform, then drop off all riders together onto the top of the ski slope.
-        yield return new WaitForSeconds(0.25f);
+        // Hold at the drop-off point for cableCarDropStopDuration (default 2s):
+        // settle briefly, drop all riders onto the ski slope, then wait out the rest of the stop.
+        float totalStopDuration = Mathf.Max(0.35f, cableCarDropStopDuration);
+        float preDropPause = Mathf.Min(0.25f, totalStopDuration * 0.25f);
+        float postDropPause = Mathf.Max(0f, totalStopDuration - preDropPause);
+
+        float stopElapsed = 0f;
+        while (stopElapsed < preDropPause && cabin != null)
+        {
+            float damp = 1f - (stopElapsed / Mathf.Max(0.01f, preDropPause));
+            Quaternion settleRot = Quaternion.Euler(cableCarFrontTilt, 0f, Mathf.Sin((elapsed + stopElapsed) * 2.1f) * 1.2f * damp);
+            cabin.transform.position = topWorldPos;
+            cabin.transform.rotation = settleRot;
+
+            for (int i = 0; i < batch.Count; i++)
+            {
+                Avatar rider = batch[i];
+                if (rider != null && rider.gameObject.activeInHierarchy && rider.IsWaitingInCableCar)
+                {
+                    rider.SetCableCarPose(topWorldPos + settleRot * riderOffsets[i], settleRot);
+                }
+            }
+
+            stopElapsed += Time.deltaTime;
+            yield return null;
+        }
 
         float dropStagger = Mathf.Max(0f, skiLiftBatchStagger);
         for (int i = 0; i < batch.Count; i++)
@@ -1491,16 +1517,53 @@ public class GameManager : MonoBehaviour
             rider.DropOffAtSkiSlope(dropSpot + spreadOffset, i * dropStagger);
         }
 
-        yield return new WaitForSeconds(0.45f);
-
-        float shrinkElapsed = 0f;
-        const float shrinkDuration = 0.25f;
-        while (shrinkElapsed < shrinkDuration && cabin != null)
+        float waitAfterDrop = 0f;
+        while (waitAfterDrop < postDropPause && cabin != null)
         {
-            float s = Mathf.Cos((shrinkElapsed / shrinkDuration) * Mathf.PI * 0.5f);
-            cabin.transform.localScale = Vector3.one * Mathf.Max(0f, s);
-            shrinkElapsed += Time.deltaTime;
+            cabin.transform.position = topWorldPos;
+            cabin.transform.rotation = Quaternion.Euler(cableCarFrontTilt, 0f, Mathf.Sin(waitAfterDrop * 1.6f) * 0.6f);
+            waitAfterDrop += Time.deltaTime;
             yield return null;
+        }
+
+        // Continue empty along the exact same straight cable path until completely off the right side of the screen.
+        if (cabin != null)
+        {
+            float cableDx = Mathf.Max(0.05f, endVp.x - startVp.x);
+            float cableSlope = (endVp.y - startVp.y) / cableDx;
+            float exitVpX = Mathf.Max(1.08f, endVp.x + 0.12f);
+            Vector2 exitVp = new Vector2(exitVpX, endVp.y + cableSlope * (exitVpX - endVp.x));
+            float exitWorldZ = zNodes[2] + (zNodes[2] - zNodes[0]) * ((exitVp.x - endVp.x) / cableDx);
+            Vector3 exitWorldPos = GetCableDepthPoint(exitVp.x, exitVp.y, exitWorldZ, topWorldPos + Vector3.right * 14f);
+
+            float exitVpDist = Vector2.Distance(endVp, exitVp);
+            float vpSpeed = totalVpLength / rideDuration;
+            float exitDuration = Mathf.Max(1.0f, exitVpDist / Mathf.Max(0.0001f, vpSpeed));
+
+            float exitElapsed = 0f;
+            float accelFrac = Mathf.Clamp(0.20f / exitDuration, 0.02f, 0.12f);
+            float halfAccel = accelFrac * 0.5f;
+            float normDenom = Mathf.Max(0.1f, 1f - halfAccel);
+            while (exitElapsed < exitDuration && cabin != null)
+            {
+                float u = Mathf.Clamp01(exitElapsed / exitDuration);
+                // Crisp 0.2s smooth start out of the 1s stop, then steady cable speed off-screen
+                float easedU = u < accelFrac
+                    ? (u * u) / (2f * accelFrac * normDenom)
+                    : ((u - halfAccel) / normDenom);
+                easedU = Mathf.Clamp01(easedU);
+
+                Vector2 vp = Vector2.Lerp(endVp, exitVp, easedU);
+                float worldZ = Mathf.Lerp(zNodes[2], exitWorldZ, easedU);
+                Vector3 cabinPos = GetCableDepthPoint(vp.x, vp.y, worldZ, Vector3.Lerp(topWorldPos, exitWorldPos, easedU));
+                Quaternion swayRot = Quaternion.Euler(cableCarFrontTilt, 0f, Mathf.Sin((elapsed + exitElapsed) * 2.1f) * 2.2f);
+
+                cabin.transform.position = cabinPos;
+                cabin.transform.rotation = swayRot;
+
+                exitElapsed += Time.deltaTime;
+                yield return null;
+            }
         }
 
         if (cabin != null)

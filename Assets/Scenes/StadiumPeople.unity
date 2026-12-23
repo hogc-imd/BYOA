@@ -3234,6 +3234,7 @@ MonoBehaviour:
   skiLiftBatchInterval: 8
   skiLiftBatchStagger: 0.08
   cableCarRideDuration: 10
+  cableCarDropStopDuration: 1
   cableCarScale: 1
   cableCarFrontTilt: 30
   skiHouseEntranceViewport: {x: 0.115, y: 0.38}
