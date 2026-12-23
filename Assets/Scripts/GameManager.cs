@@ -108,15 +108,15 @@ public class GameManager : MonoBehaviour
     public Vector2 cableSlopeDropViewport = new Vector2(0.655f, 0.785f);
 
     [Header("Idle Crowd Management")]
-    [Tooltip("Seconds without a WebSocket command before an active avatar returns to the idle pool.")]
+    [Tooltip("Seconds without a WebSocket command (or after newly joining) before an active avatar heads to the house and despawns.")]
     public float commandIdleTimeout = 60f;
-    [Tooltip("Number of rotating idleOutside groups.")]
+    [Tooltip("Number of rotating idleOutside groups (target visible total = idleOutsideGroupCount * idleOutsideGroupSize).")]
     public int idleOutsideGroupCount = 3;
-    [Tooltip("Maximum avatars in each idleOutside group.")]
+    [Tooltip("Maximum avatars per idleOutside group (idle avatars top up active avatars to reach total capacity = 30).")]
     public int idleOutsideGroupSize = 10;
-    [Tooltip("Interval in seconds between swapping one idleOutside group with idleCrowd.")]
+    [Tooltip("Interval in seconds between swapping one idleOutside group with despawned avatars waiting in the house.")]
     public float idleSwapInterval = 60f;
-    [Tooltip("Exact viewport coordinate (x, y) inside the left ski rental house where idleCrowd avatars hide.")]
+    [Tooltip("Exact viewport coordinate (x, y) inside the left ski rental house where idle avatars enter to despawn and exit when respawning.")]
     public Vector2 idleCrowdHideViewport = new Vector2(0.268f, 0.615f);
 
     [Header("House & Foreground Cutout Masks")]
@@ -313,6 +313,18 @@ public class GameManager : MonoBehaviour
     }
 #endif
 
+    private class DormantAvatarRecord
+    {
+        public string filePath;
+        public string avatarName;
+        public string avatarId;
+        public string avatarFileName;
+        public bool is3D;
+        public Team team;
+        public PlayerRole role;
+        public float originalY;
+    }
+
     private readonly Dictionary<string, long> _knownFileWriteTicks = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Avatar> _avatarDictionary = new Dictionary<string, Avatar>(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Avatar> _avatarById = new Dictionary<string, Avatar>(StringComparer.OrdinalIgnoreCase);
@@ -321,9 +333,10 @@ public class GameManager : MonoBehaviour
     private readonly HashSet<Avatar> _readyForSkiLift = new HashSet<Avatar>();
     private readonly List<GameObject> _activeCableCars = new List<GameObject>();
     private readonly List<List<Avatar>> _idleOutsideGroups = new List<List<Avatar>>();
-    private readonly List<Avatar> _idleCrowd = new List<Avatar>();
+    private readonly List<DormantAvatarRecord> _dormantIdleCrowd = new List<DormantAvatarRecord>();
     private readonly HashSet<Avatar> _activeCommandAvatars = new HashSet<Avatar>();
     private int _nextSwapGroupIndex = 0;
+    private int _totalSpawnSlotIndex = 0;
     public event Action OnAvatarsChanged;
 
     void Awake()
@@ -657,7 +670,7 @@ public class GameManager : MonoBehaviour
 #if !UNITY_EDITOR
         StartCoroutine(EnforceBuildResolutionAfterBootRoutine());
 #endif
-        TryAddExistingAvatars();
+        TryAddExistingAvatars(isInitialStartupScan: true);
         StartCoroutine(FolderWatcher());
         StartCoroutine(SkiLiftBatchWatcher());
         StartCoroutine(IdleTimeoutWatcher());
@@ -762,11 +775,54 @@ public class GameManager : MonoBehaviour
         }
     }
 
-    public void SpawnAvatar(string file = null)
+    public void SpawnAvatar(string file = null, bool startAsActive = true)
     {
         bool is3DFile = !string.IsNullOrEmpty(file) &&
                         file.EndsWith(".av3d", StringComparison.OrdinalIgnoreCase);
 
+        if (!startAsActive && CountEffectiveVisibleAvatars() >= GetTargetVisibleAvatarCount())
+        {
+            RegisterDormantFileAvatar(file, is3DFile);
+            OnAvatarsChanged?.Invoke();
+            return;
+        }
+
+        Vector3 spawnPosition = GetSpawnPosition(_totalSpawnSlotIndex++, out Team team, out PlayerRole role);
+        Avatar newAvatar = InstantiateAvatarObject(
+            file,
+            is3DFile,
+            spawnPosition,
+            team,
+            role,
+            fallbackName: null,
+            fallbackId: null);
+
+        if (newAvatar == null)
+            return;
+
+        if (startAsActive)
+        {
+            _activeCommandAvatars.Add(newAvatar);
+            newAvatar.MarkActiveFromWebSocket();
+            ReconcileIdleOutsidePool();
+        }
+        else
+        {
+            AssignToIdlePool(newAvatar, snapHiddenImmediately: false);
+        }
+
+        OnAvatarsChanged?.Invoke();
+    }
+
+    private Avatar InstantiateAvatarObject(
+        string file,
+        bool is3DFile,
+        Vector3 spawnPosition,
+        Team team,
+        PlayerRole role,
+        string fallbackName,
+        string fallbackId)
+    {
         GameObject prefabToSpawn = is3DFile
             ? (Avatar3DPrefab != null ? Avatar3DPrefab : Resources.Load<GameObject>("Avatar3D/Avatar3D"))
             : AvatarPrefab;
@@ -776,35 +832,38 @@ public class GameManager : MonoBehaviour
             Debug.LogWarning(is3DFile
                 ? "Avatar3DPrefab is not assigned on GameManager and Resources/Avatar3D/Avatar3D was not found!"
                 : "AvatarPrefab is not assigned on GameManager!");
-            return;
-        }
-
-        Vector3 spawnPosition = GetSpawnPosition(avatars.Count, out Team team, out PlayerRole role);
-        bool spawnHiddenInCrowd = !HasOpenIdleOutsideSlot();
-        if (spawnHiddenInCrowd)
-        {
-            spawnPosition = GetIdleCrowdHideWorldPoint(spawnPosition.y);
+            return null;
         }
 
         GameObject newAvatarObj = Instantiate(prefabToSpawn, spawnPosition, Quaternion.identity);
         Avatar newAvatar = newAvatarObj.GetComponent<Avatar>();
-        avatars.Add(newAvatar);
+        if (newAvatar == null)
+        {
+            Destroy(newAvatarObj);
+            return null;
+        }
 
+        avatars.Add(newAvatar);
         newAvatar.team = team;
         newAvatar.role = role;
+        newAvatar.avatarFilePath = file;
 
-        if (file != null)
+        if (!string.IsNullOrEmpty(file))
         {
             if (is3DFile)
             {
-                if (newAvatar.rig3D != null && newAvatar.rig3D.LoadFromFile(file))
+                if (newAvatar.rig3D != null && File.Exists(file) && newAvatar.rig3D.LoadFromFile(file))
                 {
                     newAvatar.RefreshRigReferences();
                 }
             }
-            else if (!newAvatar.Is3DAvatar && newAvatar.rend != null)
+            else if (!newAvatar.Is3DAvatar && newAvatar.rend != null && File.Exists(file))
             {
-                newAvatar.rend.material.mainTexture = LoadTexture(file);
+                Texture2D loadedTex = LoadTexture(file);
+                if (loadedTex != null)
+                {
+                    newAvatar.SetOwnedRuntimeTexture(loadedTex);
+                }
             }
             string fileName = Path.GetFileName(file);
             string avatarId = Path.GetFileNameWithoutExtension(file);
@@ -817,31 +876,139 @@ public class GameManager : MonoBehaviour
             newAvatar.avatarId = avatarId;
             newAvatar.avatarFileName = fileName;
         }
+        else
+        {
+            if (!string.IsNullOrEmpty(fallbackName))
+            {
+                newAvatar.avatarName = fallbackName;
+                if (newAvatar.nameTag != null)
+                {
+                    newAvatar.nameTag.text = fallbackName;
+                }
+            }
+            if (!string.IsNullOrEmpty(fallbackId))
+            {
+                newAvatar.avatarId = fallbackId;
+            }
+        }
 
         if (newAvatar.nameTag != null)
         {
             newAvatar.nameTag.color = Color.black;
         }
         newAvatar.ConfigureNameTagStyle();
-
         newAvatar.originalY = newAvatarObj.transform.position.y;
 
-        if (!string.IsNullOrEmpty(newAvatar.avatarName))
+        RegisterLiveAvatarLookups(newAvatar);
+        return newAvatar;
+    }
+
+    private void RegisterLiveAvatarLookups(Avatar avatar)
+    {
+        if (avatar == null)
+            return;
+
+        if (!string.IsNullOrEmpty(avatar.avatarName))
         {
-            _avatarDictionary[newAvatar.avatarName] = newAvatar;
+            _avatarDictionary[avatar.avatarName] = avatar;
         }
-        if (!string.IsNullOrEmpty(newAvatar.avatarId))
+        if (!string.IsNullOrEmpty(avatar.avatarId))
         {
-            _avatarById[newAvatar.avatarId] = newAvatar;
+            _avatarById[avatar.avatarId] = avatar;
         }
-        if (!string.IsNullOrEmpty(newAvatar.avatarFileName))
+        if (!string.IsNullOrEmpty(avatar.avatarFileName))
         {
-            _avatarByFile[newAvatar.avatarFileName] = newAvatar;
+            _avatarByFile[avatar.avatarFileName] = avatar;
+        }
+    }
+
+    private void UnregisterLiveAvatarLookups(Avatar avatar)
+    {
+        if (avatar == null)
+            return;
+
+        if (!string.IsNullOrEmpty(avatar.avatarName) &&
+            _avatarDictionary.TryGetValue(avatar.avatarName, out Avatar byName) && byName == avatar)
+        {
+            _avatarDictionary.Remove(avatar.avatarName);
+        }
+        if (!string.IsNullOrEmpty(avatar.avatarId) &&
+            _avatarById.TryGetValue(avatar.avatarId, out Avatar byId) && byId == avatar)
+        {
+            _avatarById.Remove(avatar.avatarId);
+        }
+        if (!string.IsNullOrEmpty(avatar.avatarFileName) &&
+            _avatarByFile.TryGetValue(avatar.avatarFileName, out Avatar byFile) && byFile == avatar)
+        {
+            _avatarByFile.Remove(avatar.avatarFileName);
+        }
+    }
+
+    private void RegisterDormantFileAvatar(string file, bool is3DFile)
+    {
+        Vector3 samplePos = GetSpawnPosition(_totalSpawnSlotIndex++, out Team team, out PlayerRole role);
+        string fileName = !string.IsNullOrEmpty(file) ? Path.GetFileName(file) : null;
+        string avatarId = !string.IsNullOrEmpty(file) ? Path.GetFileNameWithoutExtension(file) : ("Avatar_" + _totalSpawnSlotIndex);
+        string avatarName = !string.IsNullOrEmpty(avatarId) ? avatarId.Split('_')[0] : avatarId;
+
+        AddOrReplaceDormantRecord(new DormantAvatarRecord
+        {
+            filePath = file,
+            avatarName = avatarName,
+            avatarId = avatarId,
+            avatarFileName = fileName,
+            is3D = is3DFile,
+            team = team,
+            role = role,
+            originalY = samplePos.y
+        });
+    }
+
+    private void AddOrReplaceDormantRecord(DormantAvatarRecord record)
+    {
+        if (record == null)
+            return;
+
+        for (int i = _dormantIdleCrowd.Count - 1; i >= 0; i--)
+        {
+            DormantAvatarRecord existing = _dormantIdleCrowd[i];
+            if (existing == null)
+            {
+                _dormantIdleCrowd.RemoveAt(i);
+                continue;
+            }
+
+            bool sameId = !string.IsNullOrEmpty(record.avatarId) &&
+                          string.Equals(existing.avatarId, record.avatarId, StringComparison.OrdinalIgnoreCase);
+            bool samePath = !string.IsNullOrEmpty(record.filePath) &&
+                            string.Equals(existing.filePath, record.filePath, StringComparison.OrdinalIgnoreCase);
+            if (sameId || samePath)
+            {
+                _dormantIdleCrowd.RemoveAt(i);
+            }
         }
 
-        AssignToIdlePool(newAvatar, snapHiddenImmediately: spawnHiddenInCrowd);
+        _dormantIdleCrowd.Add(record);
+    }
 
-        OnAvatarsChanged?.Invoke();
+    private Avatar SpawnFromDormantRecord(DormantAvatarRecord record, bool spawnAtHouse)
+    {
+        if (record == null)
+            return null;
+
+        float refY = Mathf.Abs(record.originalY) > 0.0001f ? record.originalY : -2.89f;
+        Vector3 spawnPos = spawnAtHouse
+            ? GetIdleCrowdHideWorldPoint(refY)
+            : (TryGetRandomWalkablePoint(refY, out Vector3 pt) ? pt : GetIdleCrowdHideWorldPoint(refY));
+
+        return InstantiateAvatarObject(
+            record.filePath,
+            record.is3D,
+            spawnPos,
+            record.team,
+            record.role,
+            record.avatarName,
+            record.avatarId);
     }
 
     private Vector3 GetSpawnPosition(int index, out Team team, out PlayerRole role)
@@ -963,7 +1130,7 @@ public class GameManager : MonoBehaviour
 
         for (int i = 0; i < activeAvatars.Count; i++)
         {
-            SpawnAvatar(activeAvatars[i]);
+            SpawnAvatar(activeAvatars[i], startAsActive: false);
         }
 
         OnAvatarsChanged?.Invoke();
@@ -996,24 +1163,27 @@ public class GameManager : MonoBehaviour
     {
         while (true)
         {
-            TryAddExistingAvatars();
             yield return new WaitForSeconds(checkInterval);
+            TryAddExistingAvatars(isInitialStartupScan: false);
         }
     }
 
     public void TriggerImmediateFolderScan()
     {
-        TryAddExistingAvatars();
+        TryAddExistingAvatars(isInitialStartupScan: false);
     }
 
-    void TryAddExistingAvatars()
+    void TryAddExistingAvatars(bool isInitialStartupScan = false)
     {
         string[] files = GetFiles();
         if (files == null || files.Length == 0)
             return;
 
-        // Spawn every newly added or updated image file without any avatar count limit.
+        // Sort oldest -> newest so newest avatars are prioritized on startup and new arrivals process in order.
         Array.Sort(files, (a, b) => File.GetLastWriteTime(a).CompareTo(File.GetLastWriteTime(b)));
+
+        int targetVisible = GetTargetVisibleAvatarCount();
+        int startupVisibleStart = isInitialStartupScan ? Mathf.Max(0, files.Length - targetVisible) : 0;
 
         for (int i = 0; i < files.Length; i++)
         {
@@ -1038,15 +1208,42 @@ public class GameManager : MonoBehaviour
                     }
                     else if (!existingAvatar.Is3DAvatar && existingAvatar.rend != null)
                     {
-                        existingAvatar.rend.material.mainTexture = LoadTexture(file);
+                        Texture2D updatedTex = LoadTexture(file);
+                        if (updatedTex != null)
+                        {
+                            existingAvatar.SetOwnedRuntimeTexture(updatedTex);
+                        }
                     }
                 }
                 continue;
             }
 
             _knownFileWriteTicks[file] = writeTicks;
-            SpawnAvatar(file);
             activeAvatars.Add(file);
+
+            if (isInitialStartupScan)
+            {
+                bool is3DFile = file.EndsWith(".av3d", StringComparison.OrdinalIgnoreCase);
+                if (i < startupVisibleStart)
+                {
+                    // Older existing files go straight into the despawned house pool on boot (0 GameObjects spawned).
+                    RegisterDormantFileAvatar(file, is3DFile);
+                }
+                else
+                {
+                    SpawnAvatar(file, startAsActive: false);
+                }
+            }
+            else
+            {
+                // Newly joined user: spawn outside as Active so they wander around for 1 minute with time to act.
+                SpawnAvatar(file, startAsActive: true);
+            }
+        }
+
+        if (isInitialStartupScan)
+        {
+            OnAvatarsChanged?.Invoke();
         }
     }
 
@@ -1134,36 +1331,22 @@ public class GameManager : MonoBehaviour
     [ContextMenu("Spawn 3D Avatar")]
     public void Spawn3DAvatar(string displayName = "AVATAR 3D")
     {
-        GameObject prefab = Avatar3DPrefab != null ? Avatar3DPrefab : Resources.Load<GameObject>("Avatar3D/Avatar3D");
-        if (prefab == null)
-        {
-            Debug.LogWarning("Avatar3DPrefab is not assigned on GameManager and Resources/Avatar3D/Avatar3D was not found!");
-            return;
-        }
-
-        Vector3 spawnPosition = GetSpawnPosition(avatars.Count, out Team team, out PlayerRole role);
-        GameObject newAvatarObj = Instantiate(prefab, spawnPosition, Quaternion.identity);
-        Avatar newAvatar = newAvatarObj.GetComponent<Avatar>();
+        Vector3 spawnPosition = GetSpawnPosition(_totalSpawnSlotIndex++, out Team team, out PlayerRole role);
+        string uniqueId = displayName + "_" + _totalSpawnSlotIndex;
+        Avatar newAvatar = InstantiateAvatarObject(
+            file: null,
+            is3DFile: true,
+            spawnPosition: spawnPosition,
+            team: team,
+            role: role,
+            fallbackName: displayName,
+            fallbackId: uniqueId);
         if (newAvatar == null)
             return;
 
-        avatars.Add(newAvatar);
-        newAvatar.team = team;
-        newAvatar.role = role;
-        newAvatar.avatarName = displayName;
-        newAvatar.avatarId = displayName + "_" + avatars.Count;
-        if (newAvatar.nameTag != null)
-        {
-            newAvatar.nameTag.text = displayName;
-            newAvatar.nameTag.color = Color.black;
-        }
-        newAvatar.ConfigureNameTagStyle();
-        newAvatar.originalY = newAvatarObj.transform.position.y;
-
-        _avatarDictionary[newAvatar.avatarName] = newAvatar;
-        _avatarById[newAvatar.avatarId] = newAvatar;
-
-        AssignToIdlePool(newAvatar, snapHiddenImmediately: false);
+        _activeCommandAvatars.Add(newAvatar);
+        newAvatar.MarkActiveFromWebSocket();
+        ReconcileIdleOutsidePool();
         OnAvatarsChanged?.Invoke();
     }
 
@@ -1179,7 +1362,16 @@ public class GameManager : MonoBehaviour
 
     public List<string> GetActiveAvatarNames()
     {
-        return _avatarDictionary.Keys.ToList();
+        HashSet<string> names = new HashSet<string>(_avatarDictionary.Keys, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < _dormantIdleCrowd.Count; i++)
+        {
+            DormantAvatarRecord rec = _dormantIdleCrowd[i];
+            if (rec != null && !string.IsNullOrEmpty(rec.avatarName))
+            {
+                names.Add(rec.avatarName);
+            }
+        }
+        return names.ToList();
     }
 
     public Transform GetRandomOtherAvatarTransform(Component requester)
@@ -1225,6 +1417,61 @@ public class GameManager : MonoBehaviour
         return false;
     }
 
+    private bool TryResolveDormantRecord(string identifier, out DormantAvatarRecord record)
+    {
+        record = null;
+        if (string.IsNullOrWhiteSpace(identifier))
+            return false;
+
+        string key = identifier.Trim();
+        string fileName = Path.GetFileName(key);
+        string idNoExt = Path.GetFileNameWithoutExtension(key);
+
+        for (int i = 0; i < _dormantIdleCrowd.Count; i++)
+        {
+            DormantAvatarRecord candidate = _dormantIdleCrowd[i];
+            if (candidate == null)
+                continue;
+
+            if ((!string.IsNullOrEmpty(candidate.avatarId) && string.Equals(candidate.avatarId, key, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrEmpty(fileName) && !string.IsNullOrEmpty(candidate.avatarFileName) && string.Equals(candidate.avatarFileName, fileName, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrEmpty(idNoExt) && !string.IsNullOrEmpty(candidate.avatarId) && string.Equals(candidate.avatarId, idNoExt, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrEmpty(candidate.avatarName) && string.Equals(candidate.avatarName, key, StringComparison.OrdinalIgnoreCase)))
+            {
+                record = candidate;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool TryResolveOrWakeAvatar(string avatarId, string file, string name, out Avatar targetAvatar)
+    {
+        if (TryResolveAvatar(avatarId, out targetAvatar) ||
+            TryResolveAvatar(file, out targetAvatar) ||
+            TryResolveAvatar(name, out targetAvatar))
+        {
+            return true;
+        }
+
+        if (TryResolveDormantRecord(avatarId, out DormantAvatarRecord dormant) ||
+            TryResolveDormantRecord(file, out dormant) ||
+            TryResolveDormantRecord(name, out dormant))
+        {
+            _dormantIdleCrowd.Remove(dormant);
+            targetAvatar = SpawnFromDormantRecord(dormant, spawnAtHouse: true);
+            if (targetAvatar != null)
+            {
+                Debug.Log($"[WebSocket] Respawned dormant avatar '{targetAvatar.avatarName}' from the ski rental house.");
+                return true;
+            }
+        }
+
+        targetAvatar = null;
+        return false;
+    }
+
     public void HandleAvatarAction(string avatarId, string file, string name, string action)
     {
         if (string.IsNullOrWhiteSpace(action))
@@ -1234,9 +1481,11 @@ public class GameManager : MonoBehaviour
         if ((!string.IsNullOrWhiteSpace(name) && (name.Trim().Equals("all", StringComparison.OrdinalIgnoreCase) || name.Trim() == "*")) ||
             (!string.IsNullOrWhiteSpace(avatarId) && (avatarId.Trim().Equals("all", StringComparison.OrdinalIgnoreCase) || avatarId.Trim() == "*")))
         {
-            foreach (Avatar avatar in avatars)
+            List<Avatar> snapshot = new List<Avatar>(avatars);
+            for (int i = 0; i < snapshot.Count; i++)
             {
-                if (avatar != null && !avatar.IsPerformingManualAction)
+                Avatar avatar = snapshot[i];
+                if (avatar != null && avatar.IsOutsideVisible && !avatar.IsPerformingManualAction)
                 {
                     ActivateAvatarFromWebSocket(avatar);
                     avatar.PlayEmote(command, fromWebSocket: true);
@@ -1245,17 +1494,14 @@ public class GameManager : MonoBehaviour
             return;
         }
 
-        if (!TryResolveAvatar(avatarId, out Avatar targetAvatar) &&
-            !TryResolveAvatar(file, out targetAvatar) &&
-            !TryResolveAvatar(name, out targetAvatar))
+        if (!TryResolveOrWakeAvatar(avatarId, file, name, out Avatar targetAvatar))
         {
             // Flush folder watcher once in case the file arrived before the 2s poll interval.
-            TryAddExistingAvatars();
+            TryAddExistingAvatars(isInitialStartupScan: false);
+            TryResolveOrWakeAvatar(avatarId, file, name, out targetAvatar);
         }
 
-        if (TryResolveAvatar(avatarId, out targetAvatar) ||
-            TryResolveAvatar(file, out targetAvatar) ||
-            TryResolveAvatar(name, out targetAvatar))
+        if (targetAvatar != null)
         {
             // Manual WebSocket actions are uncancellable until finished; autonomous random actions
             // are cancelled gracefully inside PlayEmote (returning to neutral/ground first).
@@ -1295,34 +1541,82 @@ public class GameManager : MonoBehaviour
         {
             _idleOutsideGroups[i].Clear();
         }
-        _idleCrowd.Clear();
+        _dormantIdleCrowd.Clear();
         _activeCommandAvatars.Clear();
         _nextSwapGroupIndex = 0;
+        _totalSpawnSlotIndex = 0;
     }
 
-    private bool HasOpenIdleOutsideSlot()
+    public int GetTargetVisibleAvatarCount()
     {
+        return Mathf.Max(1, idleOutsideGroupCount) * Mathf.Max(1, idleOutsideGroupSize);
+    }
+
+    private void PruneDeadAvatarReferences()
+    {
+        avatars.RemoveAll(a => a == null || !a.gameObject.activeInHierarchy);
+        _activeCommandAvatars.RemoveWhere(a => a == null || !a.gameObject.activeInHierarchy);
         EnsureIdleGroupContainers();
-        int maxPerGroup = Mathf.Max(1, idleOutsideGroupSize);
         for (int i = 0; i < _idleOutsideGroups.Count; i++)
         {
-            if (_idleOutsideGroups[i].Count < maxPerGroup)
-                return true;
+            _idleOutsideGroups[i].RemoveAll(a => a == null || !a.gameObject.activeInHierarchy);
         }
-        return false;
+        _dormantIdleCrowd.RemoveAll(r => r == null);
     }
 
-    private int FindSmallestOpenIdleOutsideGroup()
+    private int CountLiveIdleOutside()
+    {
+        int count = 0;
+        for (int i = 0; i < _idleOutsideGroups.Count; i++)
+        {
+            List<Avatar> grp = _idleOutsideGroups[i];
+            for (int j = 0; j < grp.Count; j++)
+            {
+                Avatar a = grp[j];
+                if (a != null && a.gameObject.activeInHierarchy && a.crowdState == AvatarCrowdState.IdleOutside)
+                {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private int CountWalkingToDespawn()
+    {
+        int count = 0;
+        for (int i = 0; i < avatars.Count; i++)
+        {
+            Avatar a = avatars[i];
+            if (a != null && a.gameObject.activeInHierarchy && a.crowdState == AvatarCrowdState.IdleCrowd)
+            {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private int CountEffectiveVisibleAvatars()
+    {
+        PruneDeadAvatarReferences();
+        return _activeCommandAvatars.Count + CountLiveIdleOutside() + CountWalkingToDespawn();
+    }
+
+    private int GetDesiredIdleOutsideCount()
+    {
+        return Mathf.Max(0, GetTargetVisibleAvatarCount() - _activeCommandAvatars.Count);
+    }
+
+    private int FindSmallestIdleOutsideGroup()
     {
         EnsureIdleGroupContainers();
-        int maxPerGroup = Mathf.Max(1, idleOutsideGroupSize);
-        int bestIdx = -1;
+        int bestIdx = 0;
         int bestCount = int.MaxValue;
 
         for (int i = 0; i < _idleOutsideGroups.Count; i++)
         {
             int count = _idleOutsideGroups[i].Count;
-            if (count < maxPerGroup && count < bestCount)
+            if (count < bestCount)
             {
                 bestCount = count;
                 bestIdx = i;
@@ -1338,7 +1632,6 @@ public class GameManager : MonoBehaviour
         {
             _idleOutsideGroups[i].Remove(avatar);
         }
-        _idleCrowd.Remove(avatar);
     }
 
     private Vector3 GetIdleCrowdHideWorldPoint(float planeY)
@@ -1356,22 +1649,26 @@ public class GameManager : MonoBehaviour
         if (avatar == null)
             return;
 
+        PruneDeadAvatarReferences();
         _activeCommandAvatars.Remove(avatar);
         RemoveFromIdleGroups(avatar);
 
-        int openGroup = FindSmallestOpenIdleOutsideGroup();
-        if (openGroup >= 0)
+        int desiredIdle = GetDesiredIdleOutsideCount();
+        int currentIdle = CountLiveIdleOutside();
+
+        if (!snapHiddenImmediately && currentIdle < desiredIdle)
         {
-            _idleOutsideGroups[openGroup].Add(avatar);
-            avatar.EnterIdleOutside(openGroup);
+            int groupIdx = FindSmallestIdleOutsideGroup();
+            _idleOutsideGroups[groupIdx].Add(avatar);
+            avatar.EnterIdleOutside(groupIdx);
+        }
+        else if (snapHiddenImmediately)
+        {
+            DespawnAvatarIntoIdleHouse(avatar, reconcileAfter: false);
         }
         else
         {
-            if (!_idleCrowd.Contains(avatar))
-            {
-                _idleCrowd.Add(avatar);
-            }
-            avatar.EnterIdleCrowd(GetIdleCrowdHideWorldPoint(avatar.originalY), snapHiddenImmediately);
+            avatar.EnterIdleCrowd(GetIdleCrowdHideWorldPoint(avatar.originalY), snapImmediately: false);
         }
     }
 
@@ -1380,37 +1677,118 @@ public class GameManager : MonoBehaviour
         if (avatar == null)
             return;
 
-        bool cameFromIdleOutside = avatar.crowdState == AvatarCrowdState.IdleOutside;
         RemoveFromIdleGroups(avatar);
         _activeCommandAvatars.Add(avatar);
         avatar.MarkActiveFromWebSocket();
 
-        if (cameFromIdleOutside)
+        // Top up or trim idle avatars so active + idleOutside stays capped at 30 when active <= 30.
+        ReconcileIdleOutsidePool();
+    }
+
+    public void DespawnAvatarIntoIdleHouse(Avatar avatar, bool reconcileAfter = true)
+    {
+        if (avatar == null)
+            return;
+
+        // If a WebSocket command woke this avatar up right as it arrived at the house, keep it alive!
+        if (avatar.crowdState == AvatarCrowdState.Active)
+            return;
+
+        LeaveSkiQueue(avatar);
+        _activeCommandAvatars.Remove(avatar);
+        RemoveFromIdleGroups(avatar);
+        avatars.Remove(avatar);
+        UnregisterLiveAvatarLookups(avatar);
+
+        DormantAvatarRecord record = new DormantAvatarRecord
         {
-            TopUpIdleOutsideGroups();
+            filePath = avatar.avatarFilePath,
+            avatarName = avatar.avatarName,
+            avatarId = avatar.avatarId,
+            avatarFileName = avatar.avatarFileName,
+            is3D = avatar.Is3DAvatar,
+            team = avatar.team,
+            role = avatar.role,
+            originalY = avatar.originalY
+        };
+        AddOrReplaceDormantRecord(record);
+
+        avatar.gameObject.SetActive(false);
+        Destroy(avatar.gameObject);
+
+        if (reconcileAfter)
+        {
+            ReconcileIdleOutsidePool();
         }
     }
 
-    private void TopUpIdleOutsideGroups()
+    private void ReconcileIdleOutsidePool()
     {
-        if (_idleCrowd.Count == 0)
-            return;
+        PruneDeadAvatarReferences();
 
-        while (_idleCrowd.Count > 0)
+        int targetVisible = GetTargetVisibleAvatarCount();
+        int desiredIdle = GetDesiredIdleOutsideCount();
+        int currentIdle = CountLiveIdleOutside();
+
+        // 1. If active + idleOutside exceeds 30 (too many idle avatars outside), send excess idle avatars
+        //    back into the ski rental house to despawn.
+        int excess = currentIdle - desiredIdle;
+        if (excess > 0)
         {
-            int openGroup = FindSmallestOpenIdleOutsideGroup();
-            if (openGroup < 0)
-                break;
+            List<Avatar> candidates = new List<Avatar>();
+            for (int g = 0; g < _idleOutsideGroups.Count; g++)
+            {
+                List<Avatar> grp = _idleOutsideGroups[g];
+                for (int i = 0; i < grp.Count; i++)
+                {
+                    Avatar a = grp[i];
+                    if (a != null && a.gameObject.activeInHierarchy && a.crowdState == AvatarCrowdState.IdleOutside)
+                    {
+                        candidates.Add(a);
+                    }
+                }
+            }
 
-            Avatar promoted = _idleCrowd[0];
-            _idleCrowd.RemoveAt(0);
+            // Prefer dispatching avatars that are not currently mid-behavior so they walk to the house immediately.
+            candidates.Sort((a, b) =>
+            {
+                int scoreA = (a.IsPerformingBehavior ? 2 : 0) + (a.IsReturningForSwap ? 1 : 0);
+                int scoreB = (b.IsPerformingBehavior ? 2 : 0) + (b.IsReturningForSwap ? 1 : 0);
+                return scoreA.CompareTo(scoreB);
+            });
 
-            if (promoted == null || !promoted.gameObject.activeInHierarchy)
+            int toRetire = Mathf.Min(excess, candidates.Count);
+            for (int i = 0; i < toRetire; i++)
+            {
+                Avatar retiring = candidates[i];
+                RemoveFromIdleGroups(retiring);
+                retiring.EnterIdleCrowd(GetIdleCrowdHideWorldPoint(retiring.originalY), snapImmediately: false);
+            }
+            return;
+        }
+
+        // 2. If total visible avatars (including any still walking into the house to despawn) is below 30,
+        //    respawn dormant avatars from inside the ski rental house and walk them out onto the snow.
+        int walkingToDespawn = CountWalkingToDespawn();
+        int effectiveVisible = _activeCommandAvatars.Count + currentIdle + walkingToDespawn;
+        int slotsToFill = Mathf.Min(desiredIdle - currentIdle, targetVisible - effectiveVisible);
+
+        while (slotsToFill > 0 && _dormantIdleCrowd.Count > 0)
+        {
+            DormantAvatarRecord record = _dormantIdleCrowd[0];
+            _dormantIdleCrowd.RemoveAt(0);
+            if (record == null)
                 continue;
 
+            Avatar promoted = SpawnFromDormantRecord(record, spawnAtHouse: true);
+            if (promoted == null)
+                continue;
+
+            int openGroup = FindSmallestIdleOutsideGroup();
             _idleOutsideGroups[openGroup].Add(promoted);
             Vector3? walkOutPoint = TryGetRandomWalkablePoint(promoted.originalY, out Vector3 pt) ? pt : (Vector3?)null;
             promoted.EnterIdleOutside(openGroup, walkOutPoint);
+            slotsToFill--;
         }
     }
 
@@ -1420,6 +1798,7 @@ public class GameManager : MonoBehaviour
         {
             yield return new WaitForSeconds(1f);
 
+            PruneDeadAvatarReferences();
             float timeout = Mathf.Max(5f, commandIdleTimeout);
             List<Avatar> expired = null;
 
@@ -1441,18 +1820,34 @@ public class GameManager : MonoBehaviour
 
             if (expired != null)
             {
+                int targetVisible = GetTargetVisibleAvatarCount();
                 for (int i = 0; i < expired.Count; i++)
                 {
                     Avatar avatar = expired[i];
                     _activeCommandAvatars.Remove(avatar);
-                    if (avatar != null && avatar.gameObject.activeInHierarchy)
+                    if (avatar == null || !avatar.gameObject.activeInHierarchy)
+                        continue;
+
+                    int currentIdle = CountLiveIdleOutside();
+                    int effectiveWithoutThis = _activeCommandAvatars.Count + currentIdle + CountWalkingToDespawn();
+                    bool canStayAsIdleTopUp = _dormantIdleCrowd.Count == 0 && effectiveWithoutThis < targetVisible;
+
+                    if (canStayAsIdleTopUp)
                     {
-                        AssignToIdlePool(avatar, snapHiddenImmediately: false);
+                        // Nobody is waiting in the house and total is under 30: keep wandering as idle top-up.
+                        int groupIdx = FindSmallestIdleOutsideGroup();
+                        _idleOutsideGroups[groupIdx].Add(avatar);
+                        avatar.EnterIdleOutside(groupIdx);
+                    }
+                    else
+                    {
+                        // Idle for 1 minute: walk into the ski rental house and despawn to save performance.
+                        avatar.EnterIdleCrowd(GetIdleCrowdHideWorldPoint(avatar.originalY), snapImmediately: false);
                     }
                 }
             }
 
-            TopUpIdleOutsideGroups();
+            ReconcileIdleOutsidePool();
         }
     }
 
@@ -1462,24 +1857,35 @@ public class GameManager : MonoBehaviour
         {
             yield return new WaitForSeconds(Mathf.Max(5f, idleSwapInterval));
 
-            EnsureIdleGroupContainers();
-            _idleCrowd.RemoveAll(a => a == null || !a.gameObject.activeInHierarchy);
+            PruneDeadAvatarReferences();
+            ReconcileIdleOutsidePool();
 
-            if (_idleCrowd.Count == 0 || _idleOutsideGroups.Count == 0)
+            if (_dormantIdleCrowd.Count == 0 || _idleOutsideGroups.Count == 0 || GetDesiredIdleOutsideCount() <= 0)
                 continue;
 
-            int groupIdx = _nextSwapGroupIndex % _idleOutsideGroups.Count;
-            _nextSwapGroupIndex = (_nextSwapGroupIndex + 1) % _idleOutsideGroups.Count;
+            // Find the next non-empty idleOutside group to rotate with despawned avatars in the house.
+            int groupIdx = -1;
+            for (int attempt = 0; attempt < _idleOutsideGroups.Count; attempt++)
+            {
+                int candidateIdx = (_nextSwapGroupIndex + attempt) % _idleOutsideGroups.Count;
+                if (_idleOutsideGroups[candidateIdx].Count > 0)
+                {
+                    groupIdx = candidateIdx;
+                    _nextSwapGroupIndex = (candidateIdx + 1) % _idleOutsideGroups.Count;
+                    break;
+                }
+            }
+
+            if (groupIdx < 0)
+                continue;
 
             List<Avatar> group = _idleOutsideGroups[groupIdx];
-            group.RemoveAll(a => a == null || !a.gameObject.activeInHierarchy);
-
-            int swapCount = Mathf.Min(group.Count, _idleCrowd.Count);
+            int swapCount = Mathf.Min(group.Count, _dormantIdleCrowd.Count);
             if (swapCount <= 0)
                 continue;
 
             // Snapshot the outgoing avatars; they stay IdleOutside until they physically arrive
-            // at the ski rental house and swap one-for-one with a sleeping idleCrowd avatar.
+            // at the ski rental house, despawn, and swap with a dormant avatar exiting the house.
             List<Avatar> outgoing = new List<Avatar>(swapCount);
             for (int i = 0; i < group.Count && outgoing.Count < swapCount; i++)
             {
@@ -1500,7 +1906,7 @@ public class GameManager : MonoBehaviour
 
             if (outgoing.Count > 0)
             {
-                Debug.Log($"Dispatched {outgoing.Count} avatars from idleOutside group {groupIdx} to walk to the ski rental house and swap with idleCrowd.");
+                Debug.Log($"Dispatched {outgoing.Count} avatars from idleOutside group {groupIdx} to walk to the ski rental house, despawn, and rotate with dormant avatars.");
             }
         }
     }
@@ -1513,47 +1919,45 @@ public class GameManager : MonoBehaviour
         if (outgoingAvatar.crowdState == AvatarCrowdState.Active)
             return;
 
-        EnsureIdleGroupContainers();
-        _idleCrowd.RemoveAll(a => a == null || !a.gameObject.activeInHierarchy);
+        string outgoingId = outgoingAvatar.avatarId;
+        DespawnAvatarIntoIdleHouse(outgoingAvatar, reconcileAfter: false);
 
-        Avatar incomingAvatar = null;
-        for (int i = 0; i < _idleCrowd.Count; i++)
+        PruneDeadAvatarReferences();
+        int targetVisible = GetTargetVisibleAvatarCount();
+        int desiredIdle = GetDesiredIdleOutsideCount();
+        int currentIdle = CountLiveIdleOutside();
+        int effectiveVisible = _activeCommandAvatars.Count + currentIdle + CountWalkingToDespawn();
+
+        // Only spawn a replacement out of the house if active + idle is still below 30.
+        if (effectiveVisible < targetVisible && currentIdle < desiredIdle && _dormantIdleCrowd.Count > 0)
         {
-            Avatar candidate = _idleCrowd[i];
-            if (candidate != null && candidate != outgoingAvatar && candidate.gameObject.activeInHierarchy)
+            int pickIdx = 0;
+            if (_dormantIdleCrowd.Count > 1 && !string.IsNullOrEmpty(outgoingId))
             {
-                incomingAvatar = candidate;
-                break;
+                for (int i = 0; i < _dormantIdleCrowd.Count; i++)
+                {
+                    if (_dormantIdleCrowd[i] != null &&
+                        !string.Equals(_dormantIdleCrowd[i].avatarId, outgoingId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        pickIdx = i;
+                        break;
+                    }
+                }
             }
-        }
 
-        if (incomingAvatar != null)
-        {
-            RemoveFromIdleGroups(incomingAvatar);
-            RemoveFromIdleGroups(outgoingAvatar);
+            DormantAvatarRecord incomingRecord = _dormantIdleCrowd[pickIdx];
+            _dormantIdleCrowd.RemoveAt(pickIdx);
 
-            _idleCrowd.Add(outgoingAvatar);
-            outgoingAvatar.EnterIdleCrowd(exactHidePoint, snapImmediately: true);
-
-            int targetGroup = (swapGroupIndex >= 0 && swapGroupIndex < _idleOutsideGroups.Count)
-                ? swapGroupIndex
-                : Mathf.Max(0, FindSmallestOpenIdleOutsideGroup());
-
-            _idleOutsideGroups[targetGroup].Add(incomingAvatar);
-            Vector3? walkOutPoint = TryGetRandomWalkablePoint(incomingAvatar.originalY, out Vector3 pt) ? pt : (Vector3?)null;
-            incomingAvatar.EnterIdleOutside(targetGroup, walkOutPoint);
-        }
-        else
-        {
-            // No idleCrowd avatar left to trade with; keep outside if this slot still belongs outside.
-            if (swapGroupIndex >= 0 && swapGroupIndex < _idleOutsideGroups.Count && _idleOutsideGroups[swapGroupIndex].Contains(outgoingAvatar))
+            Avatar incomingAvatar = SpawnFromDormantRecord(incomingRecord, spawnAtHouse: true);
+            if (incomingAvatar != null)
             {
-                Vector3? walkOutPoint = TryGetRandomWalkablePoint(outgoingAvatar.originalY, out Vector3 pt) ? pt : (Vector3?)null;
-                outgoingAvatar.EnterIdleOutside(swapGroupIndex, walkOutPoint);
-            }
-            else
-            {
-                AssignToIdlePool(outgoingAvatar, snapHiddenImmediately: true);
+                int targetGroup = (swapGroupIndex >= 0 && swapGroupIndex < _idleOutsideGroups.Count)
+                    ? swapGroupIndex
+                    : FindSmallestIdleOutsideGroup();
+
+                _idleOutsideGroups[targetGroup].Add(incomingAvatar);
+                Vector3? walkOutPoint = TryGetRandomWalkablePoint(incomingAvatar.originalY, out Vector3 pt) ? pt : (Vector3?)null;
+                incomingAvatar.EnterIdleOutside(targetGroup, walkOutPoint);
             }
         }
     }

@@ -153,6 +153,7 @@ public class Avatar : MonoBehaviour
     public string avatarName;
     public string avatarId;
     public string avatarFileName;
+    [NonSerialized] public string avatarFilePath;
 
     [NonSerialized] public NavMeshAgent agent;
     [NonSerialized] public Avatar3DRig rig3D;
@@ -171,6 +172,7 @@ public class Avatar : MonoBehaviour
     public bool IsOutsideVisible => gameObject.activeInHierarchy && !isHiddenInCrowd && crowdState != AvatarCrowdState.IdleCrowd;
 
     private static Material _sharedNameTagMaterial;
+    private Texture2D _ownedRuntimeTexture;
 
     private class DanceJoint
     {
@@ -251,6 +253,7 @@ public class Avatar : MonoBehaviour
 
         if (agent != null)
         {
+            agent.updateRotation = false;
             baseAgentOffset = agent.baseOffset;
             defaultAgentSpeed = agent.speed;
         }
@@ -331,6 +334,28 @@ public class Avatar : MonoBehaviour
             _sharedNameTagMaterial.SetFloat("_OutlineWidth", nameOutlineWidth);
             _sharedNameTagMaterial.SetFloat("_FaceDilate", nameFaceDilate);
             nameTag.fontSharedMaterial = _sharedNameTagMaterial;
+        }
+    }
+
+    public void SetOwnedRuntimeTexture(Texture2D tex)
+    {
+        if (_ownedRuntimeTexture != null && _ownedRuntimeTexture != tex)
+        {
+            Destroy(_ownedRuntimeTexture);
+        }
+        _ownedRuntimeTexture = tex;
+        if (rend != null)
+        {
+            rend.material.mainTexture = tex;
+        }
+    }
+
+    void OnDestroy()
+    {
+        if (_ownedRuntimeTexture != null)
+        {
+            Destroy(_ownedRuntimeTexture);
+            _ownedRuntimeTexture = null;
         }
     }
 
@@ -691,12 +716,19 @@ public class Avatar : MonoBehaviour
     {
         yield return StartCoroutine(WaitAndWalkToHouseRoutine(exactHidePoint, () => crowdState == AvatarCrowdState.IdleCrowd));
 
+        hideInCrowdCoroutine = null;
+
         if (crowdState == AvatarCrowdState.IdleCrowd)
         {
-            ParkAtExactHidePoint(exactHidePoint);
+            if (GameManager.Instance != null)
+            {
+                GameManager.Instance.DespawnAvatarIntoIdleHouse(this);
+            }
+            else
+            {
+                ParkAtExactHidePoint(exactHidePoint);
+            }
         }
-
-        hideInCrowdCoroutine = null;
     }
 
     private void StartRandomBehaviorLoop()
