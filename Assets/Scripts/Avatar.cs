@@ -172,6 +172,7 @@ public class Avatar : MonoBehaviour
     public bool IsOutsideVisible => gameObject.activeInHierarchy && !isHiddenInCrowd && crowdState != AvatarCrowdState.IdleCrowd;
 
     private static Material _sharedNameTagMaterial;
+    private Texture2D _ownedRuntimeTexture;
 
     private class DanceJoint
     {
@@ -253,6 +254,7 @@ public class Avatar : MonoBehaviour
 
         if (agent != null)
         {
+            agent.updateRotation = false;
             baseAgentOffset = agent.baseOffset;
             defaultAgentSpeed = agent.speed;
         }
@@ -337,6 +339,28 @@ public class Avatar : MonoBehaviour
             _sharedNameTagMaterial.SetFloat("_OutlineWidth", nameOutlineWidth);
             _sharedNameTagMaterial.SetFloat("_FaceDilate", nameFaceDilate);
             nameTag.fontSharedMaterial = _sharedNameTagMaterial;
+        }
+    }
+
+    public void SetOwnedRuntimeTexture(Texture2D tex)
+    {
+        if (_ownedRuntimeTexture != null && _ownedRuntimeTexture != tex)
+        {
+            Destroy(_ownedRuntimeTexture);
+        }
+        _ownedRuntimeTexture = tex;
+        if (rend != null)
+        {
+            rend.material.mainTexture = tex;
+        }
+    }
+
+    void OnDestroy()
+    {
+        if (_ownedRuntimeTexture != null)
+        {
+            Destroy(_ownedRuntimeTexture);
+            _ownedRuntimeTexture = null;
         }
     }
 

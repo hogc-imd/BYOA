@@ -94,7 +94,12 @@ public class Avatar3DRig : MonoBehaviour
 
         try
         {
-            byte[] rawBytes = File.ReadAllBytes(filePath);
+            byte[] rawBytes = ReadAllBytesShared(filePath);
+            if (rawBytes == null || rawBytes.Length < 16)
+            {
+                Debug.LogWarning($"Avatar3DRig: AV3D file '{filePath}' was empty or truncated ({(rawBytes != null ? rawBytes.Length : 0)} bytes).");
+                return false;
+            }
             string meshName = Path.GetFileNameWithoutExtension(filePath);
             return LoadFromBytes(rawBytes, meshName);
         }
@@ -105,9 +110,44 @@ public class Avatar3DRig : MonoBehaviour
         }
     }
 
+    public static byte[] ReadAllBytesShared(string filePath)
+    {
+        using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            if (fs.Length <= 0)
+                return Array.Empty<byte>();
+
+            byte[] buffer = new byte[fs.Length];
+            int offset = 0;
+            while (offset < buffer.Length)
+            {
+                int read = fs.Read(buffer, offset, buffer.Length - offset);
+                if (read <= 0)
+                    break;
+                offset += read;
+            }
+
+            if (offset != buffer.Length)
+            {
+                Array.Resize(ref buffer, offset);
+            }
+            return buffer;
+        }
+    }
+
     public bool LoadFromBytes(byte[] rawBytes, string meshName = "DynamicAvatar3D")
     {
-        CachedRigData data = ParseAV3DBytes(rawBytes, meshName);
+        CachedRigData data;
+        try
+        {
+            data = ParseAV3DBytes(rawBytes, meshName);
+        }
+        catch (Exception ex)
+        {
+            Debug.LogError($"Avatar3DRig: Failed to parse AV3D bytes for '{meshName}': {ex.Message}");
+            return false;
+        }
+
         if (data == null || data.sharedMesh == null)
             return false;
 
@@ -140,9 +180,16 @@ public class Avatar3DRig : MonoBehaviour
     public bool EnsureRigBuilt(bool forceRebuild = false)
     {
         // Never clobber a dynamically loaded .av3d file with the default placeholder unless explicitly forced!
-        if (!forceRebuild && _ownedDynamicMesh != null && IsBuilt)
+        if (!forceRebuild && _ownedDynamicMesh != null)
         {
-            return true;
+            if (IsBuilt)
+                return true;
+
+            if (skinnedRenderer != null)
+            {
+                skinnedRenderer.sharedMesh = _ownedDynamicMesh;
+                return true;
+            }
         }
 
         CachedRigData data = LoadRigData(string.IsNullOrWhiteSpace(resourcePath) ? DefaultResourcePath : resourcePath);
@@ -162,10 +209,12 @@ public class Avatar3DRig : MonoBehaviour
             return true;
         }
 
-        // Remove stale modelRoot if rebuilding
+        // Remove stale modelRoot if rebuilding (deactivate & rename first so same-frame lookups never hit it)
         Transform existingRoot = modelRoot != null ? modelRoot : transform.Find(ModelRootName);
         if (existingRoot != null)
         {
+            existingRoot.gameObject.SetActive(false);
+            existingRoot.name = "Old_" + ModelRootName;
             if (Application.isPlaying)
                 Destroy(existingRoot.gameObject);
             else
@@ -266,11 +315,28 @@ public class Avatar3DRig : MonoBehaviour
             _boneArray[i] = bone;
         }
 
+        for (int i = 0; i < boneCount; i++)
+        {
+            BoneDesc bd = data.bones[i];
+            Vector3 localPos = (bd.parentIndex >= 0 && bd.parentIndex < i)
+                ? (bd.restWorldPos - data.bones[bd.parentIndex].restWorldPos)
+                : bd.restWorldPos;
+            _boneArray[i].localPosition = localPos;
+            _boneArray[i].localRotation = Quaternion.identity;
+        }
+
         skinnedRenderer.sharedMesh = data.sharedMesh;
         skinnedRenderer.bones = _boneArray;
         skinnedRenderer.rootBone = _boneArray[0];
         skinnedRenderer.sharedMaterials = GetSharedMaterials();
         skinnedRenderer.updateWhenOffscreen = true;
+        skinnedRenderer.localBounds = new Bounds(new Vector3(0f, 1.39f, 0f), new Vector3(1.6f, 2.9f, 1.4f));
+
+        Avatar avatar = GetComponent<Avatar>();
+        if (avatar != null)
+        {
+            avatar.rend = skinnedRenderer;
+        }
         return true;
     }
 

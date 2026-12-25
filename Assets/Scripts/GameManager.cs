@@ -151,7 +151,16 @@ public class GameManager : MonoBehaviour
         public bool is3D;
         public Team team;
         public PlayerRole role;
+        public byte[] cachedBytes;
     }
+
+    private class CachedAssetBytes
+    {
+        public long writeTicks;
+        public byte[] bytes;
+    }
+
+    private readonly Dictionary<string, CachedAssetBytes> _cachedAssetBytes = new Dictionary<string, CachedAssetBytes>(StringComparer.OrdinalIgnoreCase);
 
     private readonly Dictionary<string, long> _knownFileWriteTicks = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Avatar> _avatarDictionary = new Dictionary<string, Avatar>(StringComparer.OrdinalIgnoreCase);
@@ -456,6 +465,11 @@ public class GameManager : MonoBehaviour
         string fileName = !string.IsNullOrEmpty(file) ? Path.GetFileName(file) : "";
         string avatarId = !string.IsNullOrEmpty(file) ? Path.GetFileNameWithoutExtension(file) : ("AVATAR_" + (++_spawnSlotCounter));
         string avatarName = !string.IsNullOrEmpty(avatarId) ? avatarId.Split('_')[0] : "AVATAR";
+        byte[] cachedBytes = null;
+        if (!string.IsNullOrEmpty(file) && _cachedAssetBytes.TryGetValue(file, out CachedAssetBytes cached))
+        {
+            cachedBytes = cached.bytes;
+        }
         return new DormantAvatarRecord
         {
             filePath = file,
@@ -464,22 +478,296 @@ public class GameManager : MonoBehaviour
             avatarName = avatarName,
             is3D = is3DFile,
             team = team,
-            role = role
+            role = role,
+            cachedBytes = cachedBytes
         };
     }
 
     private DormantAvatarRecord CreateDormantRecordFromAvatar(Avatar avatar)
     {
+        string resolvedPath = ResolveExistingAvatarFilePath(
+            avatar.avatarSourceFilePath,
+            avatar.avatarFileName,
+            avatar.avatarId);
+
+        byte[] cachedBytes = null;
+        if (!string.IsNullOrEmpty(resolvedPath) && _cachedAssetBytes.TryGetValue(resolvedPath, out CachedAssetBytes cached))
+        {
+            cachedBytes = cached.bytes;
+        }
+        else if (!string.IsNullOrEmpty(avatar.avatarSourceFilePath) &&
+                 _cachedAssetBytes.TryGetValue(avatar.avatarSourceFilePath, out CachedAssetBytes cachedOrig))
+        {
+            cachedBytes = cachedOrig.bytes;
+        }
+
         return new DormantAvatarRecord
         {
-            filePath = avatar.avatarSourceFilePath,
+            filePath = !string.IsNullOrEmpty(resolvedPath) ? resolvedPath : avatar.avatarSourceFilePath,
             fileName = avatar.avatarFileName,
             avatarId = avatar.avatarId,
             avatarName = avatar.avatarName,
             is3D = avatar.Is3DAvatar,
             team = avatar.team,
-            role = avatar.role
+            role = avatar.role,
+            cachedBytes = cachedBytes
         };
+    }
+
+    private string ResolveExistingAvatarFilePath(string filePath, string fileName, string avatarId)
+    {
+        if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
+            return filePath;
+
+        if (string.IsNullOrEmpty(folderPath) || !Directory.Exists(folderPath))
+        {
+            folderPath = ResolveAvatarFolderPath();
+        }
+
+        if (!string.IsNullOrEmpty(folderPath) && Directory.Exists(folderPath))
+        {
+            if (!string.IsNullOrEmpty(fileName))
+            {
+                string direct = Path.Combine(folderPath, fileName);
+                if (File.Exists(direct))
+                    return direct;
+            }
+
+            if (!string.IsNullOrEmpty(avatarId))
+            {
+                string av3dPath = Path.Combine(folderPath, avatarId + ".av3d");
+                if (File.Exists(av3dPath))
+                    return av3dPath;
+            }
+
+            string[] files = GetFiles();
+            if (files != null && files.Length > 0)
+            {
+                if (!string.IsNullOrEmpty(avatarId))
+                {
+                    for (int i = 0; i < files.Length; i++)
+                    {
+                        if (string.Equals(Path.GetFileNameWithoutExtension(files[i]), avatarId, StringComparison.OrdinalIgnoreCase))
+                            return files[i];
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(fileName))
+                {
+                    for (int i = 0; i < files.Length; i++)
+                    {
+                        if (string.Equals(Path.GetFileName(files[i]), fileName, StringComparison.OrdinalIgnoreCase))
+                            return files[i];
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private void ForgetDeletedAvatarFile(string filePath)
+    {
+        if (string.IsNullOrEmpty(filePath))
+            return;
+
+        _knownFileWriteTicks.Remove(filePath);
+        _cachedAssetBytes.Remove(filePath);
+        activeAvatars.RemoveAll(f => string.Equals(f, filePath, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void PermanentlyRemoveAvatar(Avatar avatar, bool notifyAndReconcile = true)
+    {
+        if (avatar == null)
+            return;
+
+        string sourcePath = avatar.avatarSourceFilePath;
+        string avatarId = avatar.avatarId;
+        string avatarName = avatar.avatarName;
+
+        UnregisterLiveAvatar(avatar);
+        ForgetDeletedAvatarFile(sourcePath);
+
+        for (int i = _dormantIdleCrowd.Count - 1; i >= 0; i--)
+        {
+            DormantAvatarRecord rec = _dormantIdleCrowd[i];
+            if (rec == null)
+            {
+                _dormantIdleCrowd.RemoveAt(i);
+                continue;
+            }
+
+            bool sameId = !string.IsNullOrEmpty(avatarId) &&
+                          string.Equals(rec.avatarId, avatarId, StringComparison.OrdinalIgnoreCase);
+            bool samePath = !string.IsNullOrEmpty(sourcePath) &&
+                            string.Equals(rec.filePath, sourcePath, StringComparison.OrdinalIgnoreCase);
+            if (sameId || samePath)
+            {
+                _dormantIdleCrowd.RemoveAt(i);
+            }
+        }
+
+        if (avatar.gameObject != null)
+        {
+            avatar.gameObject.SetActive(false);
+            Destroy(avatar.gameObject);
+        }
+
+        Debug.Log($"[AvatarAsset] Despawned deleted avatar '{avatarName}' (file missing: '{sourcePath}').");
+
+        if (notifyAndReconcile)
+        {
+            ReconcileIdleOutsideCount();
+            OnAvatarsChanged?.Invoke();
+        }
+    }
+
+    private bool TryGetAssetBytes(string filePath, byte[] fallbackBytes, out byte[] resultBytes)
+    {
+        resultBytes = null;
+
+        if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
+        {
+            long currentTicks = 0;
+            try
+            {
+                currentTicks = File.GetLastWriteTime(filePath).Ticks;
+            }
+            catch
+            {
+                currentTicks = 0;
+            }
+
+            if (currentTicks != 0 &&
+                _cachedAssetBytes.TryGetValue(filePath, out CachedAssetBytes cached) &&
+                cached != null &&
+                cached.writeTicks == currentTicks &&
+                cached.bytes != null &&
+                cached.bytes.Length >= 16)
+            {
+                resultBytes = cached.bytes;
+                return true;
+            }
+
+            try
+            {
+                byte[] diskBytes = Avatar3DRig.ReadAllBytesShared(filePath);
+                if (diskBytes != null && diskBytes.Length >= 16)
+                {
+                    _cachedAssetBytes[filePath] = new CachedAssetBytes
+                    {
+                        writeTicks = currentTicks,
+                        bytes = diskBytes
+                    };
+                    resultBytes = diskBytes;
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[AvatarAsset] Transient read error for '{filePath}': {ex.Message}");
+            }
+
+            if (_cachedAssetBytes.TryGetValue(filePath, out CachedAssetBytes staleCached) &&
+                staleCached != null && staleCached.bytes != null && staleCached.bytes.Length >= 16)
+            {
+                resultBytes = staleCached.bytes;
+                return true;
+            }
+        }
+
+        if (fallbackBytes != null && fallbackBytes.Length >= 16)
+        {
+            resultBytes = fallbackBytes;
+            return true;
+        }
+
+        return false;
+    }
+
+    private bool TryApplyAvatarVisual(Avatar avatar, bool is3D, string resolvedFile, byte[] fallbackBytes)
+    {
+        if (avatar == null)
+            return false;
+
+        if (!TryGetAssetBytes(resolvedFile, fallbackBytes, out byte[] assetBytes))
+            return false;
+
+        if (is3D)
+        {
+            Avatar3DRig rig = avatar.rig3D != null ? avatar.rig3D : avatar.GetComponent<Avatar3DRig>();
+            if (rig == null)
+                return false;
+
+            avatar.rig3D = rig;
+            string meshName = !string.IsNullOrEmpty(resolvedFile)
+                ? Path.GetFileNameWithoutExtension(resolvedFile)
+                : (!string.IsNullOrEmpty(avatar.avatarId) ? avatar.avatarId : "DynamicAvatar3D");
+
+            if (rig.LoadFromBytes(assetBytes, meshName))
+            {
+                avatar.RefreshRigReferences();
+                return true;
+            }
+            return false;
+        }
+        else if (!avatar.Is3DAvatar && avatar.rend != null)
+        {
+            Texture2D tex = LoadTextureFromBytes(assetBytes, resolvedFile);
+            if (tex != null)
+            {
+                avatar.SetOwnedRuntimeTexture(tex);
+                return true;
+            }
+            return false;
+        }
+
+        return false;
+    }
+
+    private IEnumerator RetryLoadAvatarAssetRoutine(
+        Avatar avatar,
+        bool is3D,
+        string initialFilePath,
+        string fileName,
+        string avatarId,
+        string avatarName,
+        byte[] fallbackBytes)
+    {
+        const int maxAttempts = 8;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            yield return new WaitForSeconds(0.5f);
+
+            if (avatar == null || !avatar.gameObject.activeInHierarchy)
+                yield break;
+
+            string resolved = ResolveExistingAvatarFilePath(initialFilePath, fileName, avatarId);
+            if (string.IsNullOrEmpty(resolved) || !File.Exists(resolved))
+            {
+                // File has been deleted: despawn ASAP instead of leaving a placeholder behind.
+                PermanentlyRemoveAvatar(avatar, notifyAndReconcile: true);
+                yield break;
+            }
+
+            avatar.avatarSourceFilePath = resolved;
+            if (string.IsNullOrEmpty(avatar.avatarFileName))
+            {
+                avatar.avatarFileName = Path.GetFileName(resolved);
+            }
+
+            if (TryApplyAvatarVisual(avatar, is3D, resolved, fallbackBytes))
+            {
+                Debug.Log($"[AvatarAsset] Recovered visual for '{avatar.avatarName}' from '{resolved}' on retry #{attempt}.");
+                yield break;
+            }
+        }
+
+        if (avatar != null && avatar.gameObject.activeInHierarchy)
+        {
+            Debug.LogWarning($"[AvatarAsset] Could not load custom asset for '{avatar.avatarName}' (path='{initialFilePath}', fileName='{fileName}', id='{avatarId}') after {maxAttempts} retries; despawning avatar.");
+            PermanentlyRemoveAvatar(avatar, notifyAndReconcile: true);
+        }
     }
 
     private Avatar InstantiateAvatarInstance(
@@ -489,8 +777,27 @@ public class GameManager : MonoBehaviour
         Team team,
         PlayerRole role,
         string fallbackDisplayName = null,
-        string fallbackAvatarId = null)
+        string fallbackAvatarId = null,
+        string fallbackFileName = null,
+        byte[] fallbackCachedBytes = null)
     {
+        bool expectsFileAsset = !string.IsNullOrEmpty(file) || !string.IsNullOrEmpty(fallbackFileName);
+        string resolvedFile = ResolveExistingAvatarFilePath(file, fallbackFileName, fallbackAvatarId);
+
+        if (expectsFileAsset && (string.IsNullOrEmpty(resolvedFile) || !File.Exists(resolvedFile)))
+        {
+            // File was removed from wall_avatars: assume deleted and do not spawn a placeholder.
+            ForgetDeletedAvatarFile(file);
+            Debug.Log($"[AvatarAsset] Skipping spawn for '{(!string.IsNullOrEmpty(fallbackDisplayName) ? fallbackDisplayName : file)}' because its file no longer exists.");
+            return null;
+        }
+
+        if (!is3D && !string.IsNullOrEmpty(resolvedFile) &&
+            resolvedFile.EndsWith(".av3d", StringComparison.OrdinalIgnoreCase))
+        {
+            is3D = true;
+        }
+
         GameObject prefabToSpawn = is3D
             ? (Avatar3DPrefab != null ? Avatar3DPrefab : Resources.Load<GameObject>("Avatar3D/Avatar3D"))
             : AvatarPrefab;
@@ -514,24 +821,12 @@ public class GameManager : MonoBehaviour
         avatars.Add(newAvatar);
         newAvatar.team = team;
         newAvatar.role = role;
-        newAvatar.avatarSourceFilePath = file;
+        newAvatar.avatarSourceFilePath = resolvedFile;
 
-        if (!string.IsNullOrEmpty(file) && File.Exists(file))
+        if (!string.IsNullOrEmpty(resolvedFile))
         {
-            if (is3D)
-            {
-                if (newAvatar.rig3D != null && newAvatar.rig3D.LoadFromFile(file))
-                {
-                    newAvatar.RefreshRigReferences();
-                }
-            }
-            else if (!newAvatar.Is3DAvatar && newAvatar.rend != null)
-            {
-                newAvatar.rend.material.mainTexture = LoadTexture(file);
-            }
-
-            string fileName = Path.GetFileName(file);
-            string avatarId = Path.GetFileNameWithoutExtension(file);
+            string fileName = Path.GetFileName(resolvedFile);
+            string avatarId = Path.GetFileNameWithoutExtension(resolvedFile);
             string avatarName = avatarId.Split('_')[0];
             if (newAvatar.nameTag != null)
             {
@@ -547,9 +842,27 @@ public class GameManager : MonoBehaviour
             newAvatar.avatarId = !string.IsNullOrEmpty(fallbackAvatarId)
                 ? fallbackAvatarId
                 : (fallbackDisplayName + "_" + (++_spawnSlotCounter));
+            newAvatar.avatarFileName = !string.IsNullOrEmpty(fallbackFileName) ? fallbackFileName : "";
             if (newAvatar.nameTag != null)
             {
                 newAvatar.nameTag.text = fallbackDisplayName;
+            }
+        }
+
+        if (expectsFileAsset)
+        {
+            bool loaded = TryApplyAvatarVisual(newAvatar, is3D, resolvedFile, fallbackCachedBytes);
+            if (!loaded)
+            {
+                Debug.LogWarning($"[AvatarAsset] Initial load failed for '{newAvatar.avatarName}' (resolved='{resolvedFile}', orig='{file}', fileName='{fallbackFileName}'); scheduling automatic retry.");
+                StartCoroutine(RetryLoadAvatarAssetRoutine(
+                    newAvatar,
+                    is3D,
+                    resolvedFile,
+                    !string.IsNullOrEmpty(newAvatar.avatarFileName) ? newAvatar.avatarFileName : fallbackFileName,
+                    newAvatar.avatarId,
+                    newAvatar.avatarName,
+                    fallbackCachedBytes));
             }
         }
 
@@ -589,7 +902,7 @@ public class GameManager : MonoBehaviour
         {
             if (!string.IsNullOrEmpty(file))
             {
-                _dormantIdleCrowd.Add(CreateDormantRecordFromFile(file, team, role));
+                AddOrReplaceDormantRecord(CreateDormantRecordFromFile(file, team, role));
                 OnAvatarsChanged?.Invoke();
             }
             return;
@@ -752,6 +1065,7 @@ public class GameManager : MonoBehaviour
         _avatarById.Clear();
         _avatarByFile.Clear();
         _knownFileWriteTicks.Clear();
+        _cachedAssetBytes.Clear();
         _skiQueue.Clear();
         _readyForSkiLift.Clear();
         CleanupCableCars();
@@ -774,10 +1088,97 @@ public class GameManager : MonoBehaviour
         TryAddExistingAvatars();
     }
 
+    private void PruneDeletedAvatarFiles(string[] currentFiles)
+    {
+        if (currentFiles == null)
+            return;
+
+        HashSet<string> existingFileSet = new HashSet<string>(currentFiles, StringComparer.OrdinalIgnoreCase);
+        bool removedAny = false;
+
+        // 1. Immediately despawn any live file-backed avatar whose source file is gone from wall_avatars.
+        List<Avatar> liveSnapshot = new List<Avatar>(avatars);
+        for (int i = 0; i < liveSnapshot.Count; i++)
+        {
+            Avatar avatar = liveSnapshot[i];
+            if (avatar == null || !avatar.gameObject.activeInHierarchy)
+                continue;
+
+            bool isFileBacked = !string.IsNullOrEmpty(avatar.avatarSourceFilePath) || !string.IsNullOrEmpty(avatar.avatarFileName);
+            if (!isFileBacked)
+                continue;
+
+            bool exists = (!string.IsNullOrEmpty(avatar.avatarSourceFilePath) && existingFileSet.Contains(avatar.avatarSourceFilePath))
+                          || ResolveExistingAvatarFilePath(avatar.avatarSourceFilePath, avatar.avatarFileName, avatar.avatarId) != null;
+            if (!exists)
+            {
+                PermanentlyRemoveAvatar(avatar, notifyAndReconcile: false);
+                removedAny = true;
+            }
+        }
+
+        // 2. Purge any sleeping/dormant file-backed records whose files have been deleted.
+        for (int i = _dormantIdleCrowd.Count - 1; i >= 0; i--)
+        {
+            DormantAvatarRecord rec = _dormantIdleCrowd[i];
+            if (rec == null)
+            {
+                _dormantIdleCrowd.RemoveAt(i);
+                continue;
+            }
+
+            bool isFileBacked = !string.IsNullOrEmpty(rec.filePath) || !string.IsNullOrEmpty(rec.fileName);
+            if (!isFileBacked)
+                continue;
+
+            bool exists = (!string.IsNullOrEmpty(rec.filePath) && existingFileSet.Contains(rec.filePath))
+                          || ResolveExistingAvatarFilePath(rec.filePath, rec.fileName, rec.avatarId) != null;
+            if (!exists)
+            {
+                _dormantIdleCrowd.RemoveAt(i);
+                ForgetDeletedAvatarFile(rec.filePath);
+                Debug.Log($"[AvatarAsset] Removed dormant record for deleted avatar '{rec.avatarName}' ('{rec.filePath}').");
+                removedAny = true;
+            }
+        }
+
+        // 3. Clean up stale tracked file keys so re-adding the same filename later spawns cleanly.
+        List<string> staleKeys = null;
+        foreach (string trackedPath in _knownFileWriteTicks.Keys)
+        {
+            if (!existingFileSet.Contains(trackedPath) && !File.Exists(trackedPath))
+            {
+                if (staleKeys == null) staleKeys = new List<string>();
+                staleKeys.Add(trackedPath);
+            }
+        }
+        if (staleKeys != null)
+        {
+            for (int i = 0; i < staleKeys.Count; i++)
+            {
+                ForgetDeletedAvatarFile(staleKeys[i]);
+            }
+        }
+
+        if (removedAny)
+        {
+            ReconcileIdleOutsideCount();
+            OnAvatarsChanged?.Invoke();
+        }
+    }
+
     void TryAddExistingAvatars(bool isInitialStartupScan = false)
     {
         string[] files = GetFiles();
-        if (files == null || files.Length == 0)
+        if (files == null)
+            return;
+
+        if (!isInitialStartupScan)
+        {
+            PruneDeletedAvatarFiles(files);
+        }
+
+        if (files.Length == 0)
             return;
 
         // Sort oldest -> newest; on initial startup put the newest files first so recent visitors appear on screen immediately.
@@ -796,31 +1197,42 @@ public class GameManager : MonoBehaviour
                     continue;
 
                 _knownFileWriteTicks[file] = writeTicks;
+                _cachedAssetBytes.Remove(file);
                 string updatedId = Path.GetFileNameWithoutExtension(file);
                 string updatedFileName = Path.GetFileName(file);
                 string updatedName = updatedId.Split('_')[0];
 
+                bool is3DUpdate = file.EndsWith(".av3d", StringComparison.OrdinalIgnoreCase);
+
+                // Match exact avatarId / fileName first (live, then dormant) before falling back to bare display name
+                // so duplicate display names never overwrite the wrong avatar.
                 if (TryResolveLiveAvatar(updatedId, out Avatar existingAvatar) ||
-                    TryResolveLiveAvatar(updatedFileName, out existingAvatar) ||
-                    TryResolveLiveAvatar(updatedName, out existingAvatar))
+                    TryResolveLiveAvatar(updatedFileName, out existingAvatar))
                 {
-                    if (file.EndsWith(".av3d", StringComparison.OrdinalIgnoreCase) && existingAvatar.rig3D != null)
-                    {
-                        if (existingAvatar.rig3D.LoadFromFile(file))
-                        {
-                            existingAvatar.RefreshRigReferences();
-                        }
-                    }
-                    else if (!existingAvatar.Is3DAvatar && existingAvatar.rend != null)
-                    {
-                        existingAvatar.rend.material.mainTexture = LoadTexture(file);
-                    }
-                    // Give updated avatars a fresh active window on screen.
+                    existingAvatar.avatarSourceFilePath = file;
+                    TryApplyAvatarVisual(existingAvatar, is3DUpdate, file, null);
                     ActivateAvatarFromWebSocket(existingAvatar);
                 }
-                else if (TryExtractDormantRecord(updatedId, updatedFileName, updatedName, out DormantAvatarRecord dormant))
+                else if (TryExtractDormantRecord(updatedId, updatedFileName, null, out DormantAvatarRecord dormant))
                 {
                     dormant.filePath = file;
+                    dormant.fileName = updatedFileName;
+                    dormant.is3D = is3DUpdate;
+                    dormant.cachedBytes = null;
+                    RespawnFromHouse(dormant, asActive: true, targetGroupIndex: -1);
+                }
+                else if (TryResolveLiveAvatar(updatedName, out existingAvatar))
+                {
+                    existingAvatar.avatarSourceFilePath = file;
+                    TryApplyAvatarVisual(existingAvatar, is3DUpdate, file, null);
+                    ActivateAvatarFromWebSocket(existingAvatar);
+                }
+                else if (TryExtractDormantRecord(null, null, updatedName, out dormant))
+                {
+                    dormant.filePath = file;
+                    dormant.fileName = updatedFileName;
+                    dormant.is3D = is3DUpdate;
+                    dormant.cachedBytes = null;
                     RespawnFromHouse(dormant, asActive: true, targetGroupIndex: -1);
                 }
                 continue;
@@ -894,16 +1306,24 @@ public class GameManager : MonoBehaviour
 
     Texture2D LoadTexture(string file)
     {
-        byte[] data = File.ReadAllBytes(file);
+        byte[] data = Avatar3DRig.ReadAllBytesShared(file);
+        return LoadTextureFromBytes(data, file);
+    }
+
+    Texture2D LoadTextureFromBytes(byte[] data, string sourceLabel)
+    {
+        if (data == null || data.Length == 0)
+            return null;
 
         Texture2D tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
         if (!tex.LoadImage(data))
         {
-            Debug.LogWarning("Failed to load image: " + file);
+            Destroy(tex);
+            Debug.LogWarning("Failed to load image: " + sourceLabel);
             return null;
         }
 
-        Debug.Log("Updated texture: " + Path.GetFileName(file));
+        Debug.Log("Updated texture: " + (!string.IsNullOrEmpty(sourceLabel) ? Path.GetFileName(sourceLabel) : "cached"));
         return tex;
     }
 
@@ -1041,13 +1461,23 @@ public class GameManager : MonoBehaviour
             TryResolveLiveAvatar(file, out avatar) ||
             TryResolveLiveAvatar(name, out avatar))
         {
-            return true;
+            bool isFileBacked = !string.IsNullOrEmpty(avatar.avatarSourceFilePath) || !string.IsNullOrEmpty(avatar.avatarFileName);
+            if (isFileBacked && ResolveExistingAvatarFilePath(avatar.avatarSourceFilePath, avatar.avatarFileName, avatar.avatarId) == null)
+            {
+                PermanentlyRemoveAvatar(avatar, notifyAndReconcile: true);
+                avatar = null;
+            }
+            else
+            {
+                return true;
+            }
         }
 
-        if (TryExtractDormantRecord(avatarId, file, name, out DormantAvatarRecord dormant))
+        while (TryExtractDormantRecord(avatarId, file, name, out DormantAvatarRecord dormant))
         {
             avatar = RespawnFromHouse(dormant, asActive: true, targetGroupIndex: -1);
-            return avatar != null;
+            if (avatar != null)
+                return true;
         }
 
         avatar = null;
@@ -1241,15 +1671,63 @@ public class GameManager : MonoBehaviour
         }
     }
 
+    private void AddOrReplaceDormantRecord(DormantAvatarRecord rec)
+    {
+        if (rec == null)
+            return;
+
+        for (int i = _dormantIdleCrowd.Count - 1; i >= 0; i--)
+        {
+            DormantAvatarRecord existing = _dormantIdleCrowd[i];
+            if (existing == null)
+            {
+                _dormantIdleCrowd.RemoveAt(i);
+                continue;
+            }
+
+            bool sameId = !string.IsNullOrEmpty(rec.avatarId) &&
+                          string.Equals(existing.avatarId, rec.avatarId, StringComparison.OrdinalIgnoreCase);
+            bool samePath = !string.IsNullOrEmpty(rec.filePath) &&
+                            string.Equals(existing.filePath, rec.filePath, StringComparison.OrdinalIgnoreCase);
+            if (sameId || samePath)
+            {
+                if (rec.cachedBytes == null && existing.cachedBytes != null)
+                {
+                    rec.cachedBytes = existing.cachedBytes;
+                }
+                if (string.IsNullOrEmpty(rec.filePath) && !string.IsNullOrEmpty(existing.filePath))
+                {
+                    rec.filePath = existing.filePath;
+                }
+                if (string.IsNullOrEmpty(rec.fileName) && !string.IsNullOrEmpty(existing.fileName))
+                {
+                    rec.fileName = existing.fileName;
+                }
+                _dormantIdleCrowd.RemoveAt(i);
+            }
+        }
+
+        _dormantIdleCrowd.Add(rec);
+    }
+
     private void DespawnIntoDormantCrowd(Avatar avatar)
     {
-        // Never despawn avatars that are actively skiing or under active WebSocket control.
-        if (avatar == null || avatar.IsSkiingActive || avatar.crowdState == AvatarCrowdState.Active)
+        // Never despawn avatars that are already inactive/destroying, actively skiing, or under active WebSocket control.
+        if (avatar == null || !avatar.gameObject.activeInHierarchy ||
+            avatar.IsSkiingActive || avatar.crowdState == AvatarCrowdState.Active)
             return;
+
+        bool isFileBacked = !string.IsNullOrEmpty(avatar.avatarSourceFilePath) || !string.IsNullOrEmpty(avatar.avatarFileName);
+        if (isFileBacked && ResolveExistingAvatarFilePath(avatar.avatarSourceFilePath, avatar.avatarFileName, avatar.avatarId) == null)
+        {
+            PermanentlyRemoveAvatar(avatar, notifyAndReconcile: true);
+            return;
+        }
 
         DormantAvatarRecord rec = CreateDormantRecordFromAvatar(avatar);
         UnregisterLiveAvatar(avatar);
-        _dormantIdleCrowd.Add(rec);
+        AddOrReplaceDormantRecord(rec);
+        avatar.gameObject.SetActive(false);
         Destroy(avatar.gameObject);
         OnAvatarsChanged?.Invoke();
     }
@@ -1258,6 +1736,20 @@ public class GameManager : MonoBehaviour
     {
         if (record == null)
             return null;
+
+        bool isFileBacked = !string.IsNullOrEmpty(record.filePath) || !string.IsNullOrEmpty(record.fileName);
+        if (isFileBacked)
+        {
+            string resolved = ResolveExistingAvatarFilePath(record.filePath, record.fileName, record.avatarId);
+            if (string.IsNullOrEmpty(resolved) || !File.Exists(resolved))
+            {
+                ForgetDeletedAvatarFile(record.filePath);
+                Debug.Log($"[AvatarAsset] Dormant avatar '{record.avatarName}' file was deleted ('{record.filePath}'); permanently removing.");
+                OnAvatarsChanged?.Invoke();
+                return null;
+            }
+            record.filePath = resolved;
+        }
 
         float planeY = GetDefaultGroundPlaneY();
         Vector3 hideSpawnPos = GetIdleCrowdHideWorldPoint(planeY);
@@ -1269,7 +1761,9 @@ public class GameManager : MonoBehaviour
             record.team,
             record.role,
             record.avatarName,
-            record.avatarId);
+            record.avatarId,
+            record.fileName,
+            record.cachedBytes);
 
         if (respawned == null)
             return null;
@@ -1558,7 +2052,12 @@ public class GameManager : MonoBehaviour
             // Only respawn the replacement if idleOutside is still below the dynamic top-up target (30 - active).
             if (GetLiveIdleOutsideCount() < GetDesiredIdleOutsideCount())
             {
-                RespawnFromHouse(incomingRecord, asActive: false, targetGroupIndex: swapGroupIndex);
+                Avatar spawned = RespawnFromHouse(incomingRecord, asActive: false, targetGroupIndex: swapGroupIndex);
+                if (spawned == null)
+                {
+                    // Incoming record's file was deleted; pull the next valid dormant avatar if available.
+                    TopUpIdleOutsideGroups();
+                }
             }
             else
             {
