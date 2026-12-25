@@ -50,6 +50,7 @@ public class Avatar3DRig : MonoBehaviour
     private Mesh _ownedDynamicMesh;
 
     public bool IsBuilt => modelRoot != null && skinnedRenderer != null && skinnedRenderer.sharedMesh != null && _boneArray != null && _boneArray.Length > 0;
+    public bool HasLoadedDynamicMesh => _ownedDynamicMesh != null && skinnedRenderer != null && skinnedRenderer.sharedMesh == _ownedDynamicMesh;
     public Transform[] Bones => _boneArray;
 
     void OnEnable()
@@ -92,26 +93,114 @@ public class Avatar3DRig : MonoBehaviour
             return false;
         }
 
-        try
+        const int maxAttempts = 3;
+        for (int attempt = 0; attempt < maxAttempts; attempt++)
         {
-            byte[] rawBytes = File.ReadAllBytes(filePath);
-            string meshName = Path.GetFileNameWithoutExtension(filePath);
-            return LoadFromBytes(rawBytes, meshName);
+            try
+            {
+                byte[] rawBytes;
+                using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    int length = (int)fs.Length;
+                    if (length < 16)
+                    {
+                        if (attempt + 1 < maxAttempts)
+                        {
+                            System.Threading.Thread.Sleep(20);
+                            continue;
+                        }
+                        Debug.LogWarning($"Avatar3DRig: AV3D file '{filePath}' is too small ({length} bytes).");
+                        return false;
+                    }
+
+                    rawBytes = new byte[length];
+                    int offset = 0;
+                    while (offset < length)
+                    {
+                        int read = fs.Read(rawBytes, offset, length - offset);
+                        if (read <= 0)
+                            break;
+                        offset += read;
+                    }
+
+                    if (offset < length)
+                    {
+                        if (attempt + 1 < maxAttempts)
+                        {
+                            System.Threading.Thread.Sleep(20);
+                            continue;
+                        }
+                        return false;
+                    }
+                }
+
+                string meshName = Path.GetFileNameWithoutExtension(filePath);
+                if (LoadFromBytes(rawBytes, meshName))
+                {
+                    return true;
+                }
+
+                if (attempt + 1 < maxAttempts)
+                {
+                    System.Threading.Thread.Sleep(20);
+                }
+            }
+            catch (IOException ex)
+            {
+                if (attempt + 1 < maxAttempts)
+                {
+                    System.Threading.Thread.Sleep(25);
+                    continue;
+                }
+                Debug.LogWarning($"Avatar3DRig: Transient IO error reading '{filePath}': {ex.Message}");
+                return false;
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                if (attempt + 1 < maxAttempts)
+                {
+                    System.Threading.Thread.Sleep(25);
+                    continue;
+                }
+                Debug.LogWarning($"Avatar3DRig: Access error reading '{filePath}': {ex.Message}");
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"Avatar3DRig: Failed to read '{filePath}': {ex.Message}");
+                return false;
+            }
         }
-        catch (Exception ex)
-        {
-            Debug.LogError($"Avatar3DRig: Failed to read '{filePath}': {ex.Message}");
-            return false;
-        }
+
+        return false;
     }
 
     public bool LoadFromBytes(byte[] rawBytes, string meshName = "DynamicAvatar3D")
     {
-        CachedRigData data = ParseAV3DBytes(rawBytes, meshName);
+        CachedRigData data;
+        try
+        {
+            data = ParseAV3DBytes(rawBytes, meshName);
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"Avatar3DRig: Failed to parse AV3D bytes for '{meshName}': {ex.Message}");
+            return false;
+        }
+
         if (data == null || data.sharedMesh == null)
             return false;
 
-        if (_ownedDynamicMesh != null)
+        if (!ApplyRigData(data, forceRebuild: false))
+        {
+            if (Application.isPlaying)
+                Destroy(data.sharedMesh);
+            else
+                DestroyImmediate(data.sharedMesh);
+            return false;
+        }
+
+        if (_ownedDynamicMesh != null && _ownedDynamicMesh != data.sharedMesh)
         {
             if (Application.isPlaying)
                 Destroy(_ownedDynamicMesh);
@@ -119,8 +208,7 @@ public class Avatar3DRig : MonoBehaviour
                 DestroyImmediate(_ownedDynamicMesh);
         }
         _ownedDynamicMesh = data.sharedMesh;
-
-        return ApplyRigData(data, forceRebuild: false);
+        return true;
     }
 
     public Transform GetBone(string boneName)
@@ -166,6 +254,8 @@ public class Avatar3DRig : MonoBehaviour
         Transform existingRoot = modelRoot != null ? modelRoot : transform.Find(ModelRootName);
         if (existingRoot != null)
         {
+            existingRoot.SetParent(null, false);
+            existingRoot.gameObject.SetActive(false);
             if (Application.isPlaying)
                 Destroy(existingRoot.gameObject);
             else
@@ -266,11 +356,28 @@ public class Avatar3DRig : MonoBehaviour
             _boneArray[i] = bone;
         }
 
+        for (int i = 0; i < boneCount; i++)
+        {
+            BoneDesc bd = data.bones[i];
+            Vector3 localPos = (bd.parentIndex >= 0 && bd.parentIndex < i)
+                ? (bd.restWorldPos - data.bones[bd.parentIndex].restWorldPos)
+                : bd.restWorldPos;
+            _boneArray[i].localPosition = localPos;
+            _boneArray[i].localRotation = Quaternion.identity;
+            _boneArray[i].localScale = Vector3.one;
+        }
+
         skinnedRenderer.sharedMesh = data.sharedMesh;
         skinnedRenderer.bones = _boneArray;
         skinnedRenderer.rootBone = _boneArray[0];
         skinnedRenderer.sharedMaterials = GetSharedMaterials();
         skinnedRenderer.updateWhenOffscreen = true;
+
+        Avatar avatar = GetComponent<Avatar>();
+        if (avatar != null)
+        {
+            avatar.rend = skinnedRenderer;
+        }
         return true;
     }
 

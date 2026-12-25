@@ -153,7 +153,8 @@ public class Avatar : MonoBehaviour
     public string avatarName;
     public string avatarId;
     public string avatarFileName;
-    [NonSerialized] public string avatarFilePath;
+    public string avatarFilePath;
+    [NonSerialized] public bool isDebugPlaceholder;
 
     [NonSerialized] public NavMeshAgent agent;
     [NonSerialized] public Avatar3DRig rig3D;
